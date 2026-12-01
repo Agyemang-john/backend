@@ -268,9 +268,11 @@ REST_FRAMEWORK = {
         "rest_framework.permissions.IsAuthenticated",
     ],
 
+    # Same limits as DRF's Anon/UserRateThrottle, counted with one increment per
+    # request instead of rewriting a list of timestamps (core/throttles.py).
     "DEFAULT_THROTTLE_CLASSES": [
-        "rest_framework.throttling.AnonRateThrottle",
-        "rest_framework.throttling.UserRateThrottle",
+        "core.throttles.AnonCountThrottle",
+        "core.throttles.UserCountThrottle",
     ],
 
     "DEFAULT_THROTTLE_RATES": {

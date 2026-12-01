@@ -100,8 +100,9 @@ def get_cached_product_data(sku: str, slug: str, request):
     cached = cache.get(cache_key)
 
     if cached:
-        # Still return fresh product instance for view count logic
-        product = Product.objects.only('id').get(sku=sku, slug=slug)
+        # The live row (price, stock, version type, store) in one query. Loading
+        # only the id here made every field the view touched later cost a query.
+        product = get_object_or_404(Product.published.select_related('vendor'), sku=sku, slug=slug)
         return cached, product
 
     # Main product with optimized prefetching
@@ -149,34 +150,25 @@ def get_cached_product_data(sku: str, slug: str, request):
     cache.set(cache_key, shared_data, timeout=60 * 60)
     return shared_data, product
 
-def convert_currency(product_data: dict, currency: str) -> dict:
+def convert_currency(product_data: dict, currency: str, product, variant=None) -> dict:
     """
-    Convert prices for main product + variant only
+    Today's prices for the main product and the open version, in `currency`.
+    `product` / `variant` are the rows the view already loaded, so no extra queries.
     """
     rates = get_exchange_rates()
     exchange_rate = Decimal(str(rates.get(currency, 1)))
 
-    # Main product
-    main_product = product_data['product']
-    try:
-        db_product = Product.published.only('price', 'old_price').get(id=main_product['id'])
-        main_product.update({
-            'price': round(db_product.price * exchange_rate, 2),
-            'old_price': round(db_product.old_price * exchange_rate, 2) if db_product.old_price else None,
-            'currency': currency
-        })
-    except Product.DoesNotExist:
-        pass
+    product_data['product'] = {
+        **product_data['product'],
+        'price': round(product.price * exchange_rate, 2),
+        'old_price': round(product.old_price * exchange_rate, 2) if product.old_price else None,
+        'currency': currency,
+    }
 
-    # Variant (if exists)
-    if 'variant_data' in product_data and product_data['variant_data'].get('variant'):
-        variant_info = product_data['variant_data']['variant']
-        try:
-            variant = Variants.objects.only('price').get(id=variant_info['id'])
-            variant_info['price'] = round(variant.price * exchange_rate, 2)
-            variant_info['currency'] = currency
-        except Variants.DoesNotExist:
-            pass
+    variant_info = (product_data.get('variant_data') or {}).get('variant')
+    if variant_info and variant is not None and variant_info.get('id') == variant.id:
+        variant_info['price'] = round(variant.price * exchange_rate, 2)
+        variant_info['currency'] = currency
 
     return product_data
 
@@ -205,7 +197,7 @@ class ProductDetailAPIView(APIView):
             variant = None
             if variant_id:
                 variant = Variants.objects.filter(id=variant_id, product=product).first()
-            if not variant:
+            if not variant and product.variant != "None":
                 # Open on a version that can be bought, when there is one.
                 versions = Variants.objects.filter(product=product).order_by('id')
                 variant = versions.filter(quantity__gt=0).first() or versions.first()
@@ -245,8 +237,9 @@ class ProductDetailAPIView(APIView):
                     ),
                 }
             
-            shared_data['variant_data'] = variant_data
-            shared_data = convert_currency(shared_data, currency)
+            # A copy per request: the dicts come from the cache layer and must not be changed in place.
+            shared_data = {**shared_data, 'variant_data': variant_data}
+            shared_data = convert_currency(shared_data, currency, product, variant)
 
             # Optimize follow check
             is_following = False
