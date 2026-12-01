@@ -5,6 +5,7 @@ from django.shortcuts import get_object_or_404
 from ads import services as ad_services
 from attributes import services as attr_services
 from product import info_sections as product_info_sections
+from product.page_style import page_style_for
 from product import option_filters
 from rest_framework.response import Response
 from .models import *
@@ -95,7 +96,7 @@ def get_cached_product_data(sku: str, slug: str, request):
     """
     Fast cached product detail data — NO related/vendor products
     """
-    cache_key = f"product_detail_v3:{sku}:{slug}"
+    cache_key = f"product_detail_v4:{sku}:{slug}"
     cached = cache.get(cache_key)
 
     if cached:
@@ -106,7 +107,7 @@ def get_cached_product_data(sku: str, slug: str, request):
     # Main product with optimized prefetching
     product = get_object_or_404(
         Product.published
-        .select_related('vendor', 'sub_category', 'sourced_from')
+        .select_related('vendor', 'sub_category__category__main_category', 'sourced_from')
         .prefetch_related(
             Prefetch('p_images', queryset=ProductImages.objects.order_by('id')),
         ),
@@ -132,6 +133,9 @@ def get_cached_product_data(sku: str, slug: str, request):
         "specs": attr_services.specs_for([product.id]).get(product.id, []),
         # Seller-named sections ("Processor", "Ingredients"...): [{title, body}].
         "info_sections": product_info_sections.sections_for(product),
+        # grocery / electronics / fashion / books / standard: what the page leads
+        # with for this kind of item (product/page_style.py).
+        "page_style": page_style_for(product.sub_category),
         "delivery_options": ProductDeliveryOptionSerializer(
             ProductDeliveryOption.objects.filter(product=product).select_related('delivery_option', 'product', 'variant'), many=True
         ).data,

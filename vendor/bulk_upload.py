@@ -52,7 +52,7 @@ COLUMNS = [
     ('weight_kg', True, 'Packed weight in kg, used for delivery prices.', '0.6'),
     ('compare_at_price', False, 'Old price shown crossed out. Leave empty if there is no discount.', '150.00'),
     ('unit_cost', False, 'What one item costs you, for your profit reports (shoppers never see it). For versions: this version\'s cost.', '80.00'),
-    ('condition', False, 'new, used, refurbished, grocery or book. Empty = new.', 'grocery'),
+    ('condition', False, 'new, renewed or used. Empty = new.', 'new'),
     ('brand', False, 'Brand from the list on the upload page. Leave empty if none.', ''),
     ('description', False, 'What shoppers read. Plain text; new lines become paragraphs.', 'Whey protein with 24 g per scoop.'),
     ('features', False, 'Key features or ingredients, one per line or separated by ;', 'Gluten free; 24 g protein'),
@@ -99,8 +99,11 @@ STOCK_TYPES = {
     'made-to-order': product_sourcing.MADE_TO_ORDER, 'handmade': product_sourcing.MADE_TO_ORDER,
 }
 
-CONDITIONS = {'new': 'new', 'used': 'used', 'second-hand': 'used', 'refurbished': 'refurbished',
-              'grocery': 'grocery', 'food': 'grocery', 'book': 'book'}
+# Older sheets used refurbished / grocery / book here; grocery and book are categories,
+# not conditions (product/page_style.py), so they mean new.
+CONDITIONS = {'new': 'new', 'used': 'used', 'second-hand': 'used', 'pre-owned': 'used',
+              'renewed': 'renewed', 'refurbished': 'renewed', 'reconditioned': 'renewed',
+              'grocery': 'new', 'food': 'new', 'book': 'new'}
 
 # Rows of the template's examples start with this and are skipped.
 EXAMPLE_MARK = '#'
@@ -123,7 +126,7 @@ def template_rows():
               'return_days': '7'}
     versions = [
         {**blank, 'title': '# Example: Protein Shake', 'category': 'sports-nutrition', 'price': '120.00',
-         'stock': '25', 'weight_kg': '0.6', 'condition': 'grocery', 'description': 'Whey protein, 24 g per scoop.',
+         'stock': '25', 'weight_kg': '0.6', 'condition': 'new', 'description': 'Whey protein, 24 g per scoop.',
          'image_url': 'https://example.com/shake-vanilla-500.jpg', 'seller_sku': 'PS-VAN-500',
          'option1_name': 'Flavour', 'option1_value': 'Vanilla', 'option2_name': 'Size', 'option2_value': '500 g'},
         {**blank, 'title': '# Example: Protein Shake', 'price': '200.00', 'stock': '10', 'weight_kg': '1.1',
@@ -493,7 +496,7 @@ def clean_spec(spec, ctx, files=None):
 
     condition = CONDITIONS.get((first.get('condition') or 'new').strip().casefold())
     if condition is None:
-        errors['condition'] = 'Use new, used, refurbished, grocery or book.'
+        errors['condition'] = 'Use new, renewed or used.'
 
     weight = None
     raw_weight = first.get('weight_kg', '')

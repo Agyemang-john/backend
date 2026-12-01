@@ -1106,7 +1106,8 @@ class ProductRelatedDataAPIView(APIView):
 
     def get(self, request, *args, **kwargs):
         return Response({
-            "sub_categories":   SubCategorySerializer(Sub_Category.objects.all(), many=True).data,
+            "sub_categories":   SubCategorySerializer(Sub_Category.objects.select_related('category__main_category'),
+                                                  many=True).data,
             "colors":           ColorSerializer(Color.objects.all(), many=True).data,
             "sizes":            SizeSerializer(Size.objects.all(), many=True).data,
             "brands":           BrandSerializer(Brand.objects.all(), many=True).data,
@@ -1409,6 +1410,80 @@ class VendorOrderDetailView(APIView):
 
 
 from order.fulfilment import status_from_lines as _status_from_lines
+from order.fulfilment import (  # noqa: E402
+    SELLER_CANCEL_REASONS, SellerStatusError, check_seller_transition, seller_cancel_lines, seller_status,
+)
+
+
+def apply_seller_status(order, vendor, new_status, reason=None, note=''):
+    """
+    Move this store's part of `order` to `new_status` and tell the shopper.
+    Raises SellerStatusError (not allowed / no reason) or DeliveryProviderError
+    (the courier refused to cancel). Shared by the one-order and bulk endpoints.
+
+    A store only changes its own part of an order: its lines and its shipments.
+    With several stores in one order, the order's own status follows from all
+    lines (see _status_from_lines).
+    """
+    check_seller_transition(seller_status(order, vendor), new_status)
+    own_lines = order.order_products.filter(product__vendor=vendor).exclude(status='canceled')
+    if new_status == 'canceled':
+        label = SELLER_CANCEL_REASONS.get(reason)
+        if not label:
+            raise SellerStatusError("Choose why you're cancelling.")
+        note = str(note or '').strip()[:120]
+        # The courier is told first: an order cancelled here while its
+        # parcel is still booked would still be picked up and delivered.
+        cancel_open_shipments(order, vendor=vendor)
+        # Stock back, refund queued for prepaid orders.
+        seller_cancel_lines(order, vendor, f"{label} ({note})" if note else label)
+    else:
+        line_status = 'delivered' if new_status == 'partially_delivered' else new_status
+        own_lines.update(status=line_status)
+    previous = order.status
+    if order.vendors.exclude(pk=vendor.pk).exists():
+        order.status = _status_from_lines(order)
+    else:
+        order.status = new_status
+    order.save()
+    new_status = order.status
+    if new_status == previous:
+        return order
+
+    # ── Broadcast status change to customer tracking WebSocket ─────────
+    from asgiref.sync import async_to_sync
+    from channels.layers import get_channel_layer
+    channel_layer = get_channel_layer()
+    if channel_layer:
+        async_to_sync(channel_layer.group_send)(f"order_tracking_{order.id}", {
+            "type": "status_changed",
+            "status": new_status,
+            "order_id": order.id,
+        })
+
+    # ── Notify buyer of status change ─────────────────────────────────
+    if order.user:
+        from notification.utils import send_notification
+        verb_map = {
+            "delivered":          "customer_order_delivered",
+            "canceled":           "customer_order_cancelled",
+            "partially_delivered": "customer_tracking_update",
+            "shipped":            "customer_order_shipped",
+        }
+        label_map = dict(Order.STATUS_CHOICES)
+        send_notification(
+            recipient=order.user,
+            verb=verb_map.get(new_status, "customer_tracking_update"),
+            target=order,
+            data={
+                "order_number": order.order_number,
+                "status": new_status,
+                "status_label": label_map.get(new_status, new_status),
+                "message": f"Your order #{order.order_number} is now {label_map.get(new_status, new_status).lower()}.",
+                "url": f"/dashboard/order-history/{order.id}/",
+            }
+        )
+    return order
 
 
 class UpdateOrderStatusAPIView(APIView):
@@ -1419,70 +1494,62 @@ class UpdateOrderStatusAPIView(APIView):
         new_status = request.data.get('status')
         if new_status not in dict(Order.STATUS_CHOICES).keys():
             return Response({"error": "Invalid status choice."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            order        = Order.objects.get(id=id, vendors__in=[vendor])
-            # A store only changes its own part of an order: its lines and its
-            # shipments. With several stores in one order, the order's own
-            # status follows from all lines (see _status_from_lines).
-            own_lines = order.order_products.filter(product__vendor=vendor)
-            if new_status == 'canceled':
-                # The courier is told first: an order cancelled here while its
-                # parcel is still booked would still be picked up and delivered.
-                try:
-                    cancel_open_shipments(order, vendor=vendor)
-                except DeliveryProviderError as exc:
-                    return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
-            line_status = 'delivered' if new_status == 'partially_delivered' else new_status
-            own_lines.update(status=line_status)
-            previous = order.status
-            if order.vendors.exclude(pk=vendor.pk).exists():
-                order.status = _status_from_lines(order)
-            else:
-                order.status = new_status
-            order.save()
-            new_status = order.status
-            if new_status == previous:
-                return Response(OrderSerializer(order, context={'vendor': vendor, 'request': request}).data)
-
-            # ── Broadcast status change to customer tracking WebSocket ─────────
-            from asgiref.sync import async_to_sync
-            from channels.layers import get_channel_layer
-            channel_layer = get_channel_layer()
-            if channel_layer:
-                group_name = f"order_tracking_{order.id}"
-                async_to_sync(channel_layer.group_send)(group_name, {
-                    "type": "status_changed",
-                    "status": new_status,
-                    "order_id": order.id,
-                })
-
-            # ── Notify buyer of status change ─────────────────────────────────
-            if order.user:
-                from notification.utils import send_notification
-                verb_map = {
-                    "delivered":          "customer_order_delivered",
-                    "canceled":           "customer_order_cancelled",
-                    "partially_delivered": "customer_tracking_update",
-                    "shipped":            "customer_order_shipped",
-                }
-                verb = verb_map.get(new_status, "customer_tracking_update")
-                label_map = dict(Order.STATUS_CHOICES)
-                send_notification(
-                    recipient=order.user,
-                    verb=verb,
-                    target=order,
-                    data={
-                        "order_number": order.order_number,
-                        "status": new_status,
-                        "status_label": label_map.get(new_status, new_status),
-                        "message": f"Your order #{order.order_number} is now {label_map.get(new_status, new_status).lower()}.",
-                        "url": f"/dashboard/order-history/{order.id}/",
-                    }
-                )
-
-            return Response(OrderSerializer(order, context={'vendor': vendor, 'request': request}).data)
-        except Order.DoesNotExist:
+        order = Order.objects.filter(id=id, vendors=vendor).first()
+        if order is None:
             return Response({"error": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            order = apply_seller_status(order, vendor, new_status,
+                                        reason=request.data.get('reason'), note=request.data.get('note'))
+        except SellerStatusError as exc:
+            body = {"error": str(exc)}
+            if new_status == 'canceled':
+                body["reasons"] = SELLER_CANCEL_REASONS
+            return Response(body, status=status.HTTP_400_BAD_REQUEST)
+        except DeliveryProviderError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_409_CONFLICT)
+        return Response(OrderSerializer(order, context={'vendor': vendor, 'request': request}).data)
+
+
+class BulkOrderStatusAPIView(APIView):
+    """
+    POST {ids: [...], status: 'processing' | 'shipped'}: the same step for many
+    orders at once (accept new orders, mark packed ones shipped). Each order is
+    checked on its own; ones that can't move are reported, not fatal.
+    Cancelling stays one order at a time because it needs a reason.
+    """
+    permission_classes = [IsAuthenticated, IsVerifiedVendor, require_capability(Capability.MANAGE_ORDERS)]
+    MAX = 100
+
+    def post(self, request):
+        vendor = get_vendor_or_404(request.user)
+        new_status = request.data.get('status')
+        if new_status not in ('processing', 'shipped'):
+            return Response({"error": "Bulk actions can accept orders or mark them shipped."},
+                            status=status.HTTP_400_BAD_REQUEST)
+        ids = request.data.get('ids')
+        if not isinstance(ids, list) or not ids or len(ids) > self.MAX:
+            return Response({"error": f"Pick between 1 and {self.MAX} orders."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            ids = list(dict.fromkeys(int(i) for i in ids))
+        except (TypeError, ValueError):
+            return Response({"error": "Invalid order ids."}, status=status.HTTP_400_BAD_REQUEST)
+
+        orders = {o.pk: o for o in Order.objects.filter(pk__in=ids, vendors=vendor)}
+        updated, skipped = [], []
+        for pk in ids:
+            order = orders.get(pk)
+            if order is None:
+                skipped.append({'id': pk, 'error': 'Order not found.'})
+                continue
+            if seller_status(order, vendor) == new_status:
+                updated.append(pk)          # already there: nothing to do
+                continue
+            try:
+                apply_seller_status(order, vendor, new_status)
+                updated.append(pk)
+            except (SellerStatusError, DeliveryProviderError) as exc:
+                skipped.append({'id': pk, 'order_number': order.order_number, 'error': str(exc)})
+        return Response({'updated': updated, 'skipped': skipped})
 
 
  

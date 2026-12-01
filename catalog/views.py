@@ -66,7 +66,7 @@ class OfferSerializer(serializers.Serializer):
     product = serializers.PrimaryKeyRelatedField(queryset=Product.objects.select_related('vendor'))
     price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'))
     quantity = serializers.IntegerField(min_value=1, max_value=100000)
-    condition = serializers.ChoiceField(choices=['new', 'used', 'refurbished'], default='new')
+    condition = serializers.ChoiceField(choices=['new', 'renewed', 'used'], default='new')
     seller_sku = serializers.CharField(max_length=64, required=False, allow_blank=True, default='')
 
 

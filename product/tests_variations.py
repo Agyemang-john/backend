@@ -31,7 +31,7 @@ class VariationTestCase(OpsTestCase):
         data = {
             'title': 'Protein Shake', 'slug': 'protein-shake', 'available_in_regions': [self.ghana.pk],
             'price': '120.00', 'total_quantity': '0', 'sub_category': self.sub.pk, 'brand': '',
-            'variant': 'None', 'product_type': 'grocery',
+            'variant': 'None', 'product_type': 'new',
             'variation_axes': json.dumps(axes), 'variants': json.dumps(variants),
         }
         data.update(extra)

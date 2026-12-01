@@ -667,7 +667,7 @@ class SharedCartAdmin(admin.ModelAdmin):
     """Carts shoppers shared with friends and family (order/shared_cart.py)."""
     list_display = ['token', 'user', 'sender_name', 'item_count', 'views', 'adds', 'created_at', 'expires_at']
     search_fields = ['token', 'sender_name', 'user__email']
-    readonly_fields = ['token', 'user', 'session_key', 'fingerprint', 'items', 'views', 'adds', 'created_at']
+    readonly_fields = ['token', 'user', 'session_key', 'parent', 'fingerprint', 'items', 'views', 'adds', 'created_at']
     list_select_related = ['user']
 
     @admin.display(description='Items')

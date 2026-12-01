@@ -33,10 +33,17 @@ class CategorySerializer(serializers.ModelSerializer):
 
 class SubCategorySerializer(serializers.ModelSerializer):
     category = CategorySerializer(read_only=True)
+    # grocery / electronics / fashion / books / standard (product/page_style.py):
+    # the seller form suggests options and sections from it.
+    page_style = serializers.SerializerMethodField()
 
     class Meta:
         model = Sub_Category
-        fields = ['id', 'title', 'slug', 'category', 'image', 'views', 'engagement_score', 'date', 'updated']
+        fields = ['id', 'title', 'slug', 'category', 'image', 'views', 'engagement_score', 'date', 'updated', 'page_style']
+
+    def get_page_style(self, obj):
+        from product.page_style import page_style_for
+        return page_style_for(obj)
 
 class BrandSerializer(serializers.ModelSerializer):
     class Meta:

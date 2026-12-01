@@ -31,6 +31,73 @@ EVENT_TO_SHIPMENT_STATUS = {
 AWAITING_DISPATCH_ORDER_STATUSES = ('pending', 'processing')
 
 
+# ── Seller status changes ─────────────────────────────────────────────────────
+
+# A store's part of an order only moves forward. Going back (delivered →
+# pending) would reopen work the shopper was told is done, and a cancelled part
+# already had its stock returned and refund queued, so it stays cancelled.
+SELLER_STATUS_RANK = {'pending': 0, 'processing': 1, 'shipped': 2, 'partially_delivered': 3, 'delivered': 3}
+
+SELLER_CANCEL_REASONS = {
+    'out_of_stock': 'Out of stock',
+    'cannot_deliver': "Can't deliver to this address",
+    'pricing_error': 'Price or listing error',
+    'customer_asked': 'Customer asked to cancel',
+    'other': 'Other',
+}
+
+
+class SellerStatusError(Exception):
+    pass
+
+
+def seller_status(order, vendor):
+    """Where this store's part of the order stands, from its own lines."""
+    statuses = set(order.order_products.filter(product__vendor=vendor).values_list('status', flat=True))
+    if not statuses or statuses == {'canceled'}:
+        return 'canceled'
+    statuses.discard('canceled')
+    return max(statuses, key=lambda s: SELLER_STATUS_RANK.get(s, 0))
+
+
+def check_seller_transition(current, new):
+    """Raise SellerStatusError unless a store may move its part from `current` to `new`."""
+    if current == new:
+        return
+    if current == 'canceled':
+        raise SellerStatusError("This order was cancelled; it can't be reopened.")
+    if new == 'canceled':
+        if SELLER_STATUS_RANK[current] >= SELLER_STATUS_RANK['delivered']:
+            raise SellerStatusError("A delivered order can't be cancelled. The customer can ask for a return instead.")
+        return
+    if SELLER_STATUS_RANK[new] < SELLER_STATUS_RANK[current]:
+        raise SellerStatusError(f"An order can't go back from {current} to {new}.")
+
+
+def seller_cancel_lines(order, vendor, reason):
+    """
+    Cancel this store's open lines: put the stock back and, for prepaid orders,
+    queue each refund (paid by Negromart staff, admin → Refunds), the same way a
+    buyer's or a fraud cancellation does. Returns the lines cancelled.
+    """
+    from .models import Refund
+    from .sourcing import _restock
+
+    cancelled = []
+    with transaction.atomic():
+        lines = (order.order_products.select_for_update(of=('self',))
+                 .filter(product__vendor=vendor).exclude(status__in=('canceled', 'delivered')))
+        for line in lines:
+            line.status = 'canceled'
+            line.refund_reason = f'Cancelled by the seller: {reason}'[:200]
+            line.save(update_fields=['status', 'refund_reason', 'date_updated'])
+            _restock(line)
+            if order.payment_method != 'cash_on_delivery':
+                Refund.objects.create(order_product=line, amount=float(line.paid_amount), reason=line.refund_reason)
+            cancelled.append(line)
+    return cancelled
+
+
 # ── Order status ──────────────────────────────────────────────────────────────
 
 def recompute_order_status(order):

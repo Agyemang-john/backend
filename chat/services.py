@@ -152,6 +152,39 @@ def start_conversation(user, vendor, body, reason=Conversation.REASON_QUESTION, 
     return conversation, message
 
 
+def order_chat(user, order_id):
+    """
+    (vendor, order, existing conversation or None) for a store writing to the buyer
+    of one of its orders. Stores can only start chats this way, never cold, so
+    they can't message shoppers who haven't bought from them.
+    """
+    from order.models import Order
+    vendor = resolve_vendor_side(user)
+    order = Order.objects.filter(pk=order_id, vendors=vendor).select_related('user').first()
+    if order is None:
+        raise ChatError("Order not found.", code='not_found', status=404)
+    if order.user_id is None:
+        raise ChatError("This order was placed as a guest, so there's no chat. Call or text the number on the order.",
+                        code='guest_order', status=409)
+    return vendor, order, Conversation.objects.filter(customer_id=order.user_id, vendor=vendor).first()
+
+
+def start_order_conversation(user, order_id, body, client_id=''):
+    """The store's first message to an order's buyer (or the next one, if they already talk)."""
+    vendor, order, conversation = order_chat(user, order_id)
+    if conversation is None:
+        _check_content(user, None, Side.VENDOR, body)
+        try:
+            with transaction.atomic():
+                conversation = Conversation.objects.create(customer=order.user, vendor=vendor,
+                                                           reason=Conversation.REASON_ORDER)
+        except IntegrityError:
+            conversation = Conversation.objects.get(customer=order.user, vendor=vendor)
+    message, _ = send_message(conversation, user, Side.VENDOR, body, client_id=client_id)
+    conversation.refresh_from_db()
+    return conversation, message
+
+
 def send_message(conversation, user, side, body, product=None, client_id=''):
     """
     Post a message. Returns (message, created); a retry with the same client_id

@@ -81,6 +81,42 @@ def check_returns(vendor):
                           requested, '/order-returns?status=requested')
 
 
+def check_claims(vendor):
+    """Buyer claims waiting on the store. Past seller_respond_by, Negromart decides without it."""
+    from protection.models import Claim
+    open_claims = Claim.objects.filter(vendor=vendor, status=Claim.OPEN)
+    n = open_claims.count()
+    if not n:
+        return None
+    first = open_claims.order_by('seller_respond_by').values_list('seller_respond_by', flat=True).first()
+    hours = (first - timezone.now()).total_seconds() / 3600 if first else None
+    when = ("The first deadline has passed." if hours is not None and hours <= 0
+            else f"Reply by {timezone.localtime(first):%a %d %b, %H:%M}" if first else "")
+    return ActionItem('claims_open', 'critical' if hours is not None and hours < 24 else 'warning',
+                      f"{n} buyer {_plural(n, 'claim needs', 'claims need')} your reply",
+                      f"{when} If you don't reply, Negromart decides without your side.".strip(),
+                      n, '/claims?filter=active')
+
+
+def check_unread_messages(vendor):
+    from chat.models import Conversation
+    chats = Conversation.objects.filter(vendor=vendor, vendor_unread__gt=0)
+    n = chats.count()
+    if n:
+        return ActionItem('unread_messages', 'warning', f"{n} {_plural(n, 'shopper is', 'shoppers are')} waiting for a reply",
+                          "Quick replies win sales: most shoppers buy from the store that answers first.", n, '/messages')
+
+
+def check_unanswered_questions(vendor):
+    from qa.models import ProductQuestion
+    n = ProductQuestion.objects.filter(product__vendor=vendor, status=ProductQuestion.PUBLISHED,
+                                       seller_answered=False).count()
+    if n:
+        return ActionItem('questions_unanswered', 'info', f"{n} product {_plural(n, 'question', 'questions')} without your answer",
+                          "Your answer shows on the product page and helps every shopper who wonders the same.",
+                          n, '/questions?filter=unanswered')
+
+
 def check_stock(vendor):
     from product.models import Product
     threshold = vendor.low_stock_threshold
@@ -143,6 +179,9 @@ CHECKS = [
     (check_orders_to_ship, Capability.MANAGE_ORDERS),
     (check_sourced_items, Capability.MANAGE_ORDERS),
     (check_returns, Capability.MANAGE_ORDERS),
+    (check_claims, Capability.MANAGE_ORDERS),
+    (check_unread_messages, Capability.MANAGE_MESSAGES),
+    (check_unanswered_questions, Capability.MANAGE_CATALOG),
     (check_payout_method, Capability.VIEW_FINANCE),
     (check_rejected_products, Capability.MANAGE_CATALOG),
     (check_stock, Capability.MANAGE_CATALOG),

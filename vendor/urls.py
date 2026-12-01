@@ -12,6 +12,7 @@ from .views import (
     VendorReviewsView,
     VendorOrderDetailView,
     UpdateOrderStatusAPIView,
+    BulkOrderStatusAPIView,
     ProductRelatedDataAPIView,
     ProductListCreateView,
     ProductCreateView,
@@ -145,6 +146,7 @@ urlpatterns = [
 
     path('orders/', VendorOrderListAPIView.as_view(), name='vendor-order-list'),
     path('orders/<int:id>/detail/', VendorOrderDetailView.as_view(), name='vendor-order-detail'),
+    path('orders/bulk-status/', BulkOrderStatusAPIView.as_view(), name='vendor-order-bulk-status'),
     path('orders/<int:id>/status/', UpdateOrderStatusAPIView.as_view(), name='vendor-order-status-update'),
     path('orders/<int:id>/shipment/', ShipmentAPIView.as_view(), name='vendor-shipment-list-create'),
     path('orders/<int:id>/sourcing/', OrderSourcingAPIView.as_view(), name='vendor-order-sourcing'),

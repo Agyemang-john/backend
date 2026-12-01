@@ -486,3 +486,47 @@ class ChatReminderTests(ChatFixtures, TestCase):
         self.subscription.delete()
         self.age(25)
         self.assertEqual(send_chat_reminders()['vendor'], 0)
+
+
+@override_settings(**TEST_SETTINGS)
+class OrderChatTests(ChatFixtures, TestCase):
+    """A store may write first only to people who ordered from it."""
+
+    def setUp(self):
+        from order.models import Order
+        self.make_world()
+        self.order = Order.objects.create(user=self.shopper, total=Decimal('900'), is_ordered=True)
+        self.order.vendors.add(self.vendor)
+        self.url = f'/api/v1/chat/orders/{self.order.pk}/'
+
+    def test_store_writes_to_its_buyer_and_reuses_the_chat(self):
+        owner = client_for(self.owner)
+        self.assertIsNone(owner.get(self.url).data['conversation_id'])
+        res = owner.post(self.url, {'body': 'Your parcel leaves tomorrow morning.'}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        conv = Conversation.objects.get(pk=res.data['conversation_id'])
+        self.assertEqual((conv.customer, conv.reason, conv.customer_unread), (self.shopper, 'order', 1))
+        self.assertEqual(owner.get(self.url).data['conversation_id'], conv.pk)
+        # The shopper sees it in their own inbox.
+        rows = client_for(self.shopper).get('/api/v1/chat/conversations/').data['results']
+        self.assertEqual([r['id'] for r in rows], [conv.pk])
+        owner.post(self.url, {'body': 'It is on the way now.'}, format='json')
+        self.assertEqual(Conversation.objects.count(), 1)
+
+    def test_not_for_other_stores_orders_or_guest_orders(self):
+        from order.models import Order
+        other = Order.objects.create(user=make_user(7), total=Decimal('10'), is_ordered=True)
+        self.assertEqual(client_for(self.owner).post(f'/api/v1/chat/orders/{other.pk}/', {'body': 'Hi'}, format='json').status_code, 404)
+        guest = Order.objects.create(user=None, total=Decimal('10'), is_ordered=True)
+        guest.vendors.add(self.vendor)
+        self.assertEqual(client_for(self.owner).post(f'/api/v1/chat/orders/{guest.pk}/', {'body': 'Hi'}, format='json').status_code, 409)
+
+    def test_off_platform_filter_applies_to_stores_too(self):
+        res = client_for(self.owner).post(self.url, {'body': 'Call me on 0244123456 to pay directly'}, format='json')
+        self.assertEqual(res.status_code, 422)
+        self.assertFalse(Conversation.objects.exists())
+
+    def test_stores_without_chat_on_their_plan_cannot_write(self):
+        self.subscription.delete()
+        res = client_for(self.owner).post(self.url, {'body': 'Hello'}, format='json')
+        self.assertEqual(res.status_code, 403)

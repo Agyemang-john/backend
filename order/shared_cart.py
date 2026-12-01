@@ -7,6 +7,8 @@ Anyone who opens it, signed in or not, sees the items at today's price and
 stock and picks what to add to their own cart:
     GET  /api/v1/order/cart/shared/<token>/
     POST /api/v1/order/cart/shared/<token>/add/   {items: [{product_id, variant_id, quantity}]} (optional)
+Or change it and send it back as a new link (the original stays as it was):
+    POST /api/v1/order/cart/shared/<token>/reply/ {items, name?, note?, include_my_cart?}
 
 The link holds a snapshot of the lines (product, version, quantity), never
 prices or the sharer's details beyond the first name they typed. Items that
@@ -81,10 +83,7 @@ def create_share(request, sender_name='', note='', only=None):
     sender_name = _clean_text(sender_name, 60).replace('\n', ' ')
     note = _clean_text(note, 300)
 
-    user = request.user if request.user.is_authenticated else None
-    if user is None and not request.session.session_key:
-        request.session.save()
-    session_key = '' if user else (request.session.session_key or '')
+    user, session_key = _owner_fields(request)
     owner = f"u{user.pk}" if user else f"s{session_key}"
     fingerprint = hashlib.sha256(json.dumps([owner, lines, sender_name, note], sort_keys=True).encode()).hexdigest()
 
@@ -98,6 +97,117 @@ def create_share(request, sender_name='', note='', only=None):
         token=secrets.token_urlsafe(9), user=user, session_key=session_key, sender_name=sender_name,
         note=note, items=lines, fingerprint=fingerprint, expires_at=expires,
     )
+
+
+def _owner_fields(request):
+    """(user, session_key) of whoever is making a link, creating a guest session if needed."""
+    user = request.user if request.user.is_authenticated else None
+    if user is None and not request.session.session_key:
+        request.session.save()
+    return user, ('' if user else (request.session.session_key or ''))
+
+
+def _clean_lines(raw):
+    """[{product_id, variant_id, quantity}] from the client: published products only, no repeats."""
+    lines, seen = [], set()
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            line = _line(item.get('product_id'), item.get('variant_id'), item.get('quantity') or 1)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        key = (line['product_id'], line['variant_id'])
+        if key not in seen:
+            seen.add(key)
+            lines.append(line)
+    found = _load(lines)
+    return [l for l in lines if (l['product_id'], l['variant_id']) in found
+            and found[(l['product_id'], l['variant_id'])][0].status == 'published']
+
+
+def create_reply(parent, request, items, sender_name='', note='', include_my_cart=False):
+    """
+    Someone opened `parent`, changed it (quantities, removed items, added things
+    from their own cart) and sends it back: a new link that points at `parent`,
+    so the page can show what changed. `parent` itself is never modified.
+    """
+    lines = _clean_lines(items)
+    if include_my_cart:
+        have = {(l['product_id'], l['variant_id']) for l in lines}
+        lines += [l for l in current_lines(request) if (l['product_id'], l['variant_id']) not in have]
+    if not lines:
+        raise ShareError('Keep at least one item before sending it back.')
+    lines = lines[:MAX_ITEMS]
+    sender_name = _clean_text(sender_name, 60).replace('\n', ' ')
+    note = _clean_text(note, 300)
+    user, session_key = _owner_fields(request)
+    owner = f"u{user.pk}" if user else f"s{session_key}"
+    fingerprint = hashlib.sha256(
+        json.dumps([owner, parent.token, lines, sender_name, note], sort_keys=True).encode()).hexdigest()
+
+    expires = timezone.now() + timedelta(days=SharedCart.EXPIRY_DAYS)
+    reply = SharedCart.objects.filter(fingerprint=fingerprint, expires_at__gt=timezone.now()).first()
+    if reply:
+        SharedCart.objects.filter(pk=reply.pk).update(expires_at=expires)
+        reply.expires_at = expires
+        return reply
+    reply = SharedCart.objects.create(
+        token=secrets.token_urlsafe(9), user=user, session_key=session_key, sender_name=sender_name,
+        note=note, items=lines, fingerprint=fingerprint, expires_at=expires, parent=parent,
+    )
+    _notify_reply(parent, reply)
+    return reply
+
+
+def _notify_reply(parent, reply):
+    """Tell a signed-in sharer that someone sent their cart back with changes."""
+    if parent.user_id is None or parent.user_id == reply.user_id:
+        return
+    from notification.utils import send_notification
+    who = reply.sender_name or 'Someone'
+    send_notification(parent.user, 'announcement', data={
+        'title': 'Your shared cart came back',
+        'message': f"{who} changed the cart you shared and sent it back.",
+        'url': f"/cart/shared/{reply.token}",
+    })
+
+
+def _changes(share, items):
+    """Mark each item against the cart it was changed from, and list what was taken out."""
+    parent = share.parent
+    if parent is None:
+        return None
+    before = {(l['product_id'], l['variant_id']): l['quantity'] for l in parent.items}
+    now = set()
+    for item in items:
+        key = (item['product_id'], item['variant_id'])
+        now.add(key)
+        mine = next((l['quantity'] for l in share.items if (l['product_id'], l['variant_id']) == key), item['quantity'])
+        if key not in before:
+            item['change'] = 'added'
+        elif mine != before[key]:
+            item['change'] = 'quantity'
+            item['previous_quantity'] = before[key]
+        else:
+            item['change'] = None
+    gone = [l for l in parent.items if (l['product_id'], l['variant_id']) not in now]
+    found = _load(gone)
+    removed = []
+    for l in gone:
+        pair = found.get((l['product_id'], l['variant_id']))
+        removed.append({'product_id': l['product_id'], 'variant_id': l['variant_id'], 'quantity': l['quantity'],
+                        'title': pair[0].title if pair else None,
+                        'option_label': pair[1].option_label if pair and pair[1] else ''})
+    return {'token': parent.token if not parent.is_expired else None, 'sender_name': parent.sender_name,
+            'removed': removed}
+
+
+def _replies(share, request):
+    """Carts sent back from this one: shown to whoever shared it."""
+    if not is_owner(share, request):
+        return []
+    rows = share.replies.filter(expires_at__gt=timezone.now()).order_by('-created_at')[:20]
+    return [{'token': r.token, 'sender_name': r.sender_name, 'note': r.note, 'created_at': r.created_at,
+             'items': len(r.items)} for r in rows]
 
 
 def get_share(token):
@@ -191,6 +301,10 @@ def describe(share, request):
         'items': items,
         'total': float(round(total * rate, 2)),
         'is_owner': is_owner(share, request),
+        # A cart sent back with changes: what it was changed from, and how.
+        'reply_to': _changes(share, items),
+        # Carts others sent back from this one (only the sharer sees these).
+        'replies': _replies(share, request),
     }
 
 

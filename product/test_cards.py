@@ -30,7 +30,9 @@ celery_app.conf.task_always_eager = True
     EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
     CHANNEL_LAYERS={'default': {'BACKEND': 'channels.layers.InMemoryChannelLayer'}},
 )
-class CardTests(TestCase):
+class CardFixtures(TestCase):
+    """An approved shop, a category and a brand to list products under."""
+
     def setUp(self):
         cache.clear()
         cache.set('exchange_rates', {'GHS': 1, 'USD': 0.1}, None)
@@ -51,6 +53,9 @@ class CardTests(TestCase):
                         price=Decimal('100'), total_quantity=50)
         defaults.update(kw)
         return Product.objects.create(title=title, **defaults)
+
+
+class CardTests(CardFixtures):
 
     def test_swatches_sizes_delivery_and_flash_badge(self):
         tee = self.product('Card Tee', variant='Size-Color')

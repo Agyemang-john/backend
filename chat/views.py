@@ -12,6 +12,8 @@ Every endpoint takes ?as=customer (default, storefront) or ?as=vendor (seller da
     POST   /api/v1/chat/conversations/<id>/read/?as=               mark read (sends a read receipt)
     GET    /api/v1/chat/unread/?as=                                {conversations: n} for badges
     GET    /api/v1/chat/store/<slug>/                              the shopper's chat with a store, if any
+    GET    /api/v1/chat/orders/<id>/                               seller: {conversation_id} with an order's buyer
+    POST   /api/v1/chat/orders/<id>/                               seller writes to an order's buyer {body, client_id}
     GET    /api/v1/chat/store/<slug>/presence/                     public: {online, last_seen} for the store page
 """
 
@@ -231,3 +233,30 @@ class StorePresenceView(APIView):
         times = [t for t in (seen and parse_datetime(seen), vendor.last_seen_at) if t]
         last_seen = max(times).isoformat() if times else None
         return Response({'accepting_messages': True, 'online': online, 'last_seen': last_seen})
+
+
+class OrderConversationView(APIView):
+    """A store writes to the buyer of one of its orders (the only way a store starts a chat)."""
+    permission_classes = [IsAuthenticated]
+
+    def get_throttles(self):
+        return [ChatSendThrottle()] if self.request.method == 'POST' else super().get_throttles()
+
+    def get(self, request, order_id):
+        try:
+            _, _, conversation = services.order_chat(request.user, order_id)
+        except services.ChatError as exc:
+            return _error(exc)
+        return Response({'conversation_id': conversation.pk if conversation else None})
+
+    def post(self, request, order_id):
+        try:
+            conversation, message = services.start_order_conversation(
+                request.user, order_id, request.data.get('body'),
+                client_id=str(request.data.get('client_id') or ''),
+            )
+        except services.ChatError as exc:
+            return _error(exc)
+        return Response({'conversation_id': conversation.pk,
+                         'message': MessageSerializer(message, context={'request': request}).data},
+                        status=status.HTTP_201_CREATED)

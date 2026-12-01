@@ -59,3 +59,31 @@ class AddSharedCartView(APIView):
         except shared_cart.ShareError as exc:
             return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(result)
+
+
+class ReplySharedCartView(APIView):
+    """
+    POST {items: [{product_id, variant_id, quantity}], name?, note?, include_my_cart?}
+    → a new link with the visitor's changes, pointing back at this cart (which stays as it was).
+    """
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'cart_share'
+
+    def post(self, request, token):
+        share = shared_cart.get_share(token)
+        if share is None:
+            return Response({'detail': 'This shared cart has expired or the link is wrong.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        try:
+            reply = shared_cart.create_reply(
+                share, request, request.data.get('items'), request.data.get('name', ''),
+                request.data.get('note', ''), include_my_cart=bool(request.data.get('include_my_cart')))
+        except shared_cart.ShareError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'token': reply.token,
+            'path': f'/cart/shared/{reply.token}',
+            'expires_at': reply.expires_at,
+            'items': len(reply.items),
+        }, status=status.HTTP_201_CREATED)

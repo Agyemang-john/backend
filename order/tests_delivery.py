@@ -182,7 +182,7 @@ class CourierCancellationTests(DeliveryTestCase):
 
     def cancel_order(self):
         return vendor_client(self.owner).put(f'/api/v1/vendor/orders/{self.order.pk}/status/',
-                                             {'status': 'canceled'}, format='json')
+                                             {'status': 'canceled', 'reason': 'out_of_stock'}, format='json')
 
     def test_cancelling_the_order_cancels_the_courier_booking(self):
         with mock.patch('order.delivery.raven.requests.request', return_value=response(200, {})) as call:

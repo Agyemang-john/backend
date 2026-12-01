@@ -24,7 +24,8 @@ def shared(token):
     return f'/api/v1/order/cart/shared/{token}/'
 
 
-class SharedCartTests(OpsTestCase):
+class SharedCartBase(OpsTestCase):
+    """A signed-in shopper with a kettle and a vanilla shake in their cart."""
 
     def setUp(self):
         super().setUp()
@@ -44,6 +45,9 @@ class SharedCartTests(OpsTestCase):
 
     def share(self, client=None, **data):
         return (client or self.sharer).post(SHARE, data, format='json')
+
+
+class SharedCartTests(SharedCartBase):
 
     def test_signed_in_shopper_shares_and_a_guest_adds_everything(self):
         res = self.share(name='Ama', note='For the party <b>Saturday</b>')
@@ -124,3 +128,68 @@ class SharedCartTests(OpsTestCase):
         APIClient().get(shared(token))                          # a link preview / server render
         APIClient().get(shared(token), {'view': '1'})
         self.assertEqual(SharedCart.objects.get(token=token).views, 1)
+
+
+class SendBackTests(SharedCartBase):
+    """Whoever opens a shared cart can change it and send it back; the original never changes."""
+
+    def setUp(self):
+        super().setUp()
+        self.token = self.share(name='Kofi').data['token']
+        self.original = SharedCart.objects.get(token=self.token)
+        self.extra = Product.objects.create(title='Mug', sub_category=self.sub, vendor=self.vendor,
+                                            status='published', price=Decimal('15'), total_quantity=9)
+
+    def reply(self, client, items, **extra):
+        return client.post(shared(self.token) + 'reply/', {'items': items, **extra}, format='json')
+
+    def test_a_guest_changes_the_cart_and_sends_it_back(self):
+        guest = APIClient()
+        res = self.reply(guest, [
+            {'product_id': self.product.id, 'variant_id': None, 'quantity': 4},      # was 2
+            {'product_id': self.extra.id, 'variant_id': None, 'quantity': 1},        # new
+        ], name='Ama', note='Swapped the shake for a mug')                           # shake removed
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertNotEqual(res.data['token'], self.token)
+
+        self.original.refresh_from_db()
+        self.assertEqual(len(self.original.items), 2, 'the original link is untouched')
+
+        page = guest.get(shared(res.data['token'])).data
+        changes = {i['title']: (i['change'], i.get('previous_quantity')) for i in page['items']}
+        self.assertEqual(changes, {'Ops Kettle': ('quantity', 2), 'Mug': ('added', None)})
+        self.assertEqual(page['reply_to']['sender_name'], 'Kofi')
+        self.assertEqual(page['reply_to']['token'], self.token)
+        self.assertEqual([r['title'] for r in page['reply_to']['removed']], ['Shake'])
+        self.assertEqual(page['replies'], [], 'only the sharer sees replies')
+
+        # The sharer sees it on their own link and got a notification.
+        mine = self.sharer.get(shared(self.token)).data
+        self.assertEqual([(r['sender_name'], r['items']) for r in mine['replies']], [('Ama', 2)])
+        from notification.models import Notification
+        self.assertTrue(Notification.objects.filter(recipient=self.customer, data__url=res.data['path']).exists())
+
+    def test_the_sharer_can_reply_to_the_reply(self):
+        back = self.reply(APIClient(), [{'product_id': self.extra.id, 'quantity': 2}], name='Ama').data['token']
+        res = self.sharer.post(shared(back) + 'reply/', {'items': [{'product_id': self.extra.id, 'quantity': 3}]},
+                               format='json')
+        self.assertEqual(res.status_code, 201)
+        page = self.sharer.get(shared(res.data['token'])).data
+        self.assertEqual(page['items'][0]['change'], 'quantity')
+        self.assertEqual(page['reply_to']['sender_name'], 'Ama')
+
+    def test_include_my_cart_and_ignore_unpublished_products(self):
+        friend = APIClient()
+        friend.force_authenticate(make_user(9))
+        friend.post(ADD, {'product_id': self.extra.id, 'quantity': 1}, format='json')
+        hidden = Product.objects.create(title='Draft', sub_category=self.sub, vendor=self.vendor, status='draft',
+                                        price=Decimal('5'), total_quantity=5)
+        res = self.reply(friend, [{'product_id': self.product.id, 'quantity': 1},
+                                  {'product_id': hidden.id, 'quantity': 1}], include_my_cart=True)
+        self.assertEqual(res.status_code, 201, res.data)
+        ids = [l['product_id'] for l in SharedCart.objects.get(token=res.data['token']).items]
+        self.assertEqual(ids, [self.product.id, self.extra.id])
+
+    def test_nothing_left_is_refused(self):
+        self.assertEqual(self.reply(APIClient(), []).status_code, 400)
+        self.assertEqual(APIClient().post(shared('nope') + 'reply/', {'items': []}, format='json').status_code, 404)

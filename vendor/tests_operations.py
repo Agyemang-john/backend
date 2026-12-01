@@ -241,6 +241,29 @@ class FulfilmentAndActionCenterTests(OpsTestCase):
         keys = [i['key'] for i in client.get('/api/v1/vendor/action-center/').data['items']]
         self.assertNotIn('low_stock', keys)
 
+    def test_claims_messages_and_questions_need_attention(self):
+        from chat.models import Conversation
+        from protection.models import Claim
+        from qa.models import ProductQuestion
+        Claim.objects.create(order=self.order, order_product=self.line, vendor=self.vendor, buyer=self.customer,
+                             reason=Claim.DAMAGED, details='Arrived with a cracked lid.', amount_claimed=Decimal('100'),
+                             seller_respond_by=timezone.now() + timedelta(hours=10))
+        Conversation.objects.create(customer=self.customer, vendor=self.vendor, vendor_unread=2)
+        ProductQuestion.objects.create(product=self.product, user=self.customer, text='Is it cordless?')
+        ProductQuestion.objects.create(product=self.product, user=self.customer, text='Hidden one', status='hidden')
+
+        items = {i['key']: i for i in vendor_client(self.owner).get('/api/v1/vendor/action-center/').data['items']}
+        self.assertEqual(items['claims_open']['severity'], 'critical', 'deadline within a day')
+        self.assertEqual(items['unread_messages']['count'], 1)
+        self.assertEqual(items['questions_unanswered']['count'], 1)
+
+        ProductQuestion.objects.update(seller_answered=True)
+        Conversation.objects.update(vendor_unread=0)
+        Claim.objects.update(status=Claim.ESCALATED)
+        keys = [i['key'] for i in vendor_client(self.owner).get('/api/v1/vendor/action-center/').data['items']]
+        for key in ('claims_open', 'unread_messages', 'questions_unanswered'):
+            self.assertNotIn(key, keys)
+
     def test_unknown_delivery_provider_webhook_is_rejected(self):
         res = APIClient().post('/api/v1/order/delivery/webhooks/nobody/', {}, format='json')
         self.assertEqual(res.status_code, 404)

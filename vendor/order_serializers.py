@@ -207,6 +207,10 @@ class OrderSerializer(ShipByMixin, serializers.ModelSerializer):
     vendor_delivery_cost = serializers.SerializerMethodField()
     vendor_delivery_status = serializers.SerializerMethodField()
     grand_total = serializers.SerializerMethodField()
+    # This store's part of the order and the reasons it may cancel with
+    # (order/fulfilment.py); the dashboard offers only the next steps.
+    seller_status = serializers.SerializerMethodField()
+    cancel_reasons = serializers.SerializerMethodField()
 
     class Meta:
         model = Order
@@ -226,7 +230,18 @@ class OrderSerializer(ShipByMixin, serializers.ModelSerializer):
             'grand_total',
             'ship_by',
             'is_late',
+            'seller_status',
+            'cancel_reasons',
         ]
+
+    def get_seller_status(self, obj):
+        from order.fulfilment import seller_status
+        vendor = self.context.get('vendor')
+        return seller_status(obj, vendor) if vendor else obj.status
+
+    def get_cancel_reasons(self, obj):
+        from order.fulfilment import SELLER_CANCEL_REASONS
+        return [{'value': k, 'label': v} for k, v in SELLER_CANCEL_REASONS.items()]
 
     def get_order_products(self, obj):
         vendor = self.context.get('vendor')

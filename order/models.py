@@ -858,6 +858,9 @@ class SharedCart(models.Model):
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='shared_carts')
     session_key = models.CharField(max_length=40, blank=True, default='')
     sender_name = models.CharField(max_length=60, blank=True, default='')
+    # Set when someone opened a shared cart, changed it and sent it back as a
+    # new link (order/shared_cart.py create_reply). The original never changes.
+    parent = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='replies')
     note = models.CharField(max_length=300, blank=True, default='')
     # [{"product_id": 1, "variant_id": null, "quantity": 2}, ...]
     items = models.JSONField(default=list)

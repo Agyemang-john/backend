@@ -149,9 +149,8 @@ class BulkUploadMetaAPIView(APIView):
             "delivery_methods": list(DeliveryOption.objects.values("id", "name", "type", "min_days", "max_days")
                                      .order_by("type", "min_days", "id")),
             "conditions": [
-                {"value": "new", "label": "New"}, {"value": "used", "label": "Used"},
-                {"value": "refurbished", "label": "Refurbished"}, {"value": "grocery", "label": "Grocery / food"},
-                {"value": "book", "label": "Book"},
+                {"value": "new", "label": "New"}, {"value": "renewed", "label": "Renewed"},
+                {"value": "used", "label": "Used"},
             ],
             "defaults": {
                 "ships_to": [{"id": c.id, "name": c.name, "code": c.code} for c in (ctx.default_regions if ctx else [])],

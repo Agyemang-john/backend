@@ -50,9 +50,13 @@ OPTION_TYPES = [
 ]
 TYPES_BY_KEY = {t['key']: t for t in OPTION_TYPES}
 
-# Options most sellers of these product types reach for, shown first.
+# Options most sellers in these kinds of category reach for, shown first
+# (keys are product/page_style.py styles).
 SUGGESTED = {
     'grocery': ['flavor', 'weight', 'volume', 'pack_size', 'count', 'size'],
+    'electronics': ['capacity', 'color', 'configuration', 'size', 'power'],
+    'fashion': ['size', 'color', 'material', 'style'],
+    'books': ['edition'],
 }
 DEFAULT_SUGGESTED = ['color', 'size', 'style', 'material', 'pack_size']
 

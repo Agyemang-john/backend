@@ -99,13 +99,26 @@ class ProductAdmin(admin.ModelAdmin):
 class ProductVariantImageAdmin(admin.ModelAdmin):
     list_display = ['image']
 
-class Main_CategoryAdmin(admin.ModelAdmin):
-    list_display = ['title',]
+class PageStyleColumn:
+    """'Product page style' as set, plus what it resolves to (product/page_style.py)."""
+
+    @admin.display(description='Page used')
+    def page_used(self, obj):
+        from product.page_style import _guess, STANDARD
+        if obj.page_style:
+            return obj.get_page_style_display()
+        return f"{_guess(obj.title) or STANDARD} (from the name / level above)"
+
+
+class Main_CategoryAdmin(PageStyleColumn, admin.ModelAdmin):
+    list_display = ['title', 'page_style', 'page_used']
+    list_editable = ['page_style']
     search_fields = ['title']
     prepopulated_fields = {'slug': ('title',)}
 
-class CategoryAdmin(admin.ModelAdmin):
-    list_display = ['title', 'main_category', 'category_image',]
+class CategoryAdmin(PageStyleColumn, admin.ModelAdmin):
+    list_display = ['title', 'main_category', 'category_image', 'page_style']
+    list_editable = ['page_style']
     list_select_related = ['main_category']
     search_fields = ['title', 'main_category__title']
     prepopulated_fields = {'slug': ('title',)}
@@ -116,7 +129,8 @@ class CategoryAdmin(admin.ModelAdmin):
 
 
 class Sub_CategoryAdmin(admin.ModelAdmin):
-    list_display = ['title', 'subcategory_image', 'product_count']
+    list_display = ['title', 'subcategory_image', 'product_count', 'page_style', 'page_used']
+    list_editable = ['page_style']
     search_fields = ['title', 'category__title', 'category__main_category__title']
     autocomplete_fields = ['category']
     prepopulated_fields = {'slug': ('title',)}
@@ -131,6 +145,11 @@ class Sub_CategoryAdmin(admin.ModelAdmin):
     @admin.display(description='Published products', ordering='_published')
     def product_count(self, obj):
         return obj._published
+
+    @admin.display(description='Page used')
+    def page_used(self, obj):
+        from product.page_style import page_style_for
+        return page_style_for(obj)
 
 
 class BrandAdmin(admin.ModelAdmin):

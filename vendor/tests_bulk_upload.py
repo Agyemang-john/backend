@@ -119,7 +119,7 @@ class SpreadsheetTests(BulkTestCase):
         product = Product.objects.get(vendor=self.vendor, title='Protein Shake')
         self.assertEqual(product.variant, 'Options')
         self.assertEqual(product.variation_axes, [{'key': 'flavor', 'label': 'Flavour'}, {'key': 'size', 'label': 'Size'}])
-        self.assertEqual(product.product_type, 'grocery')
+        self.assertEqual(product.product_type, 'new', 'grocery is a category now, not a condition')
         self.assertEqual((product.price, product.total_quantity), (Decimal('120'), 35))
         self.assertEqual(product.variants.count(), 3)
         big = product.variants.get(seller_sku='PS-2')

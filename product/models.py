@@ -22,6 +22,7 @@ from .utils import *
 from datetime import timedelta
 from address.models import Country
 from .sourcing import FULFILMENT_CHOICES, IN_STOCK
+from .page_style import STYLE_CHOICES as PAGE_STYLE_CHOICES
 from django_ckeditor_5.fields import CKEditor5Field
 from django.conf import settings
 from django.contrib.postgres.indexes import GinIndex
@@ -46,6 +47,9 @@ class Main_Category(models.Model):
     slug = models.SlugField(max_length=100, unique=True)
     date = models.DateTimeField(auto_now_add=True, null=True,blank=True)
     updated = models.DateTimeField(auto_now=True)
+    # Which product page this category's items get (product/page_style.py); blank = the level above.
+    page_style = models.CharField(max_length=12, choices=PAGE_STYLE_CHOICES, blank=True, default='',
+                                  verbose_name='Product page style')
 
     class Meta:
         verbose_name = "maincategory"
@@ -65,6 +69,9 @@ class Category(models.Model):
     title = models.CharField(max_length=100, unique=True, default="Food")
     slug = models.SlugField(max_length=100, unique=True)
     main_category = models.ForeignKey(Main_Category, on_delete=models.CASCADE, null=True)
+    # Which product page this category's items get (product/page_style.py); blank = the level above.
+    page_style = models.CharField(max_length=12, choices=PAGE_STYLE_CHOICES, blank=True, default='',
+                                  verbose_name='Product page style')
     main_image = models.ImageField(upload_to="category/", default="category.jpg")
     image = models.ImageField(upload_to="category/", default="category.jpg")
     date = models.DateTimeField(auto_now_add=True, null=True,blank=True)
@@ -94,6 +101,9 @@ class Sub_Category(models.Model):
     title = models.CharField(max_length=100, unique=True, default="Food")
     slug = models.SlugField(max_length=100, unique=True)
     category = models.ForeignKey(Category, related_name='category', on_delete=models.CASCADE, null=True)
+    # Which product page this category's items get (product/page_style.py); blank = the level above.
+    page_style = models.CharField(max_length=12, choices=PAGE_STYLE_CHOICES, blank=True, default='',
+                                  verbose_name='Product page style')
     image = models.ImageField(upload_to="subcategory/", default="subcategory.jpg")
     views = models.PositiveIntegerField(default=0)
     engagement_score = models.FloatField(default=0.0)
@@ -278,11 +288,13 @@ class Product(models.Model):
         ('Options','Options'),
     )
     
+    # The item's condition (shown as a "Renewed" / "Used" tag). It once also held
+    # "grocery" and "book"; those became New (migration 0040) and what kind of
+    # page an item gets now comes from its category (product/page_style.py).
+    CONDITION_NEW, CONDITION_RENEWED, CONDITION_USED = 'new', 'renewed', 'used'
     OPTIONS=(
-        ('book','Book'),
-        ('grocery','Grocery'),
-        ('refurbished','Refurbished'),
         ('new','New'),
+        ('renewed','Renewed'),
         ('used','Used'),
     )
     # Not unique: several stores may sell the same item (URLs use sku + slug).
@@ -313,7 +325,8 @@ class Product(models.Model):
     info_sections = models.JSONField(default=list, blank=True)
     delivery_returns = CKEditor5Field(null=True, blank=True, default="We offer free standard shipping on all orders")
     available_in_regions = models.ManyToManyField(Country, blank=True, related_name='products')
-    product_type = models.CharField(max_length=50, choices=OPTIONS, null=True, blank=True, default='new')
+    product_type = models.CharField(max_length=50, choices=OPTIONS, null=True, blank=True, default='new',
+                                    verbose_name='Condition')
     total_quantity = models.PositiveIntegerField(default="100", null=True, blank=True)
     weight = models.FloatField(default=1.0)  # Weight in kg, or volume in liters
     volume = models.FloatField(default=1.0)  # Volume in cubic meters, if applicable

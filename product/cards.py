@@ -5,6 +5,7 @@ The extra facts a storefront product card shows under the price, Walmart-style:
     "arrives tomorrow" (fastest delivery option, plus sourcing days),
     and one badge: the live flash-sale label ("Clearance", "Lightning Deal"),
     "Best seller", "Only 3 left" or "New".
+    Plus `condition`: "renewed" or "used" for items that aren't new (a tag on the card).
     Plus `coupon`: the clip-coupon offer ("Save 10% with coupon"), from
     order/coupons.py offers_for_products. Not cached per product, so a new or
     ended coupon shows within a minute.
@@ -24,7 +25,7 @@ from django.core.cache import cache
 from django.utils import timezone
 
 CACHE_TTL = 300
-CACHE_PREFIX = 'card:v1:'
+CACHE_PREFIX = 'card:v2:'
 MAX_SWATCHES = 6
 LOW_STOCK = 5
 NEW_DAYS = 14
@@ -114,6 +115,8 @@ def _build(ids):
             'options': option_count[p.pk] if has_variants else 0,
             'delivery': delivery,
             'badge': badge,
+            # "Renewed" / "Used" tag; nothing for new items.
+            'condition': p.product_type if p.product_type in ('renewed', 'used') else None,
         }
     return out
 
@@ -152,7 +155,7 @@ def forget(product_id):
 
 # Product columns a card reads (loaded by _build itself).
 CARD_FIELDS = ('variant', 'popular_product', 'total_quantity', 'date',
-               'fulfilment_type', 'sourcing_min_days', 'sourcing_max_days')
+               'fulfilment_type', 'sourcing_min_days', 'sourcing_max_days', 'product_type')
 
 
 def listing_rows(products, request):
