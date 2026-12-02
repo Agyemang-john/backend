@@ -212,3 +212,97 @@ class SpecsWithProductFormTests(AttributeTestCase):
         res = self.seller().put(f'/api/v1/vendor/products/{phone.pk}/', self.form(), format='multipart')
         self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(ProductAttributeValue.objects.filter(product=phone).count(), 3)
+
+
+@override_settings(**TEST_SETTINGS)
+class CompareTableTests(AttributeTestCase):
+    """The compare page and the product page's "Compare with similar items" (attributes/compare.py)."""
+
+    def get(self, ids, **headers):
+        return APIClient().get('/api/v1/attributes/compare/', {'ids': ','.join(str(i) for i in ids)}, **headers)
+
+    def test_prices_match_the_product_page(self):
+        from datetime import timedelta
+        from product.models import FlashSale, Variants
+        sale_phone, version_phone = self.phones[0], self.phones[1]
+        now = timezone.now()
+        FlashSale.objects.create(product=sale_phone, sale_price=Decimal('80'), original_price=Decimal('100'),
+                                 start_time=now - timedelta(hours=1), end_time=now + timedelta(hours=1), label='clearance')
+        Product.objects.filter(pk=version_phone.pk).update(variant='Size')
+        Variants.objects.create(product=version_phone, title='Sold out', price=Decimal('150'), quantity=0)
+        open_on = Variants.objects.create(product=version_phone, title='In stock', price=Decimal('170'), quantity=2)
+
+        res = self.get([sale_phone.pk, version_phone.pk])
+        self.assertEqual(res.status_code, 200, res.content)
+        a, b = res.data['products']
+        self.assertEqual((a['price'], a['was_price'], a['deal']), (80.0, 100.0, 'Clearance'))
+        self.assertEqual((b['price'], b['variant_id'], b['low_stock']), (170.0, open_on.pk, 2),
+                         "the version the product page opens on: first one in stock")
+        self.assertTrue(b['in_stock'])
+
+        usd = self.get([sale_phone.pk], HTTP_X_CURRENCY='USD').data['products'][0]
+        self.assertEqual((usd['price'], usd['currency']), (8.0, 'USD'))
+
+    def test_condition_stock_shipping_and_mixed_categories(self):
+        from address.models import Country
+        phone = self.phones[0]
+        Product.objects.filter(pk=phone.pk).update(product_type='renewed', total_quantity=0)
+        Country.objects.get_or_create(code='GH', defaults={'name': 'Ghana'})
+        togo, _ = Country.objects.get_or_create(code='TG', defaults={'name': 'Togo'})
+        phone.available_in_regions.add(togo)
+
+        rice_cat = Category.objects.create(title='Attr Grains', main_category=self.cat.main_category)
+        rice = Product.objects.create(title='Attr Rice', vendor=self.vendor, status='published', price=Decimal('5'),
+                                      sub_category=Sub_Category.objects.create(title='Attr Rice', category=rice_cat))
+
+        col = self.get([phone.pk, self.phones[1].pk], HTTP_X_COUNTRY='GH').data
+        self.assertEqual(col['products'][0]['condition'], 'renewed')
+        self.assertFalse(col['products'][0]['in_stock'])
+        self.assertFalse(col['products'][0]['ships_to_you'])
+        self.assertTrue(col['products'][1]['ships_to_you'], "no regions = ships everywhere")
+        self.assertFalse(col['mixed_categories'])
+        self.assertIsNone(self.get([phone.pk]).data['products'][0]['ships_to_you'], "country unknown")
+        self.assertTrue(self.get([phone.pk], HTTP_X_COUNTRY='tg').data['products'][0]['ships_to_you'])
+
+        self.assertTrue(self.get([phone.pk, rice.pk]).data['mixed_categories'])
+
+    def test_ids_are_cleaned_and_capped(self):
+        draft = Product.objects.create(title='Attr Draft', sub_category=self.sub, vendor=self.vendor,
+                                       status='draft', price=Decimal('1'))
+        res = APIClient().get('/api/v1/attributes/compare/',
+                              {'ids': f'{self.phones[1].pk},x,{self.phones[1].pk},{draft.pk},-3,{self.phones[0].pk}'})
+        self.assertEqual([c['id'] for c in res.data['products']], [self.phones[1].pk, self.phones[0].pk])
+        self.assertEqual(APIClient().get('/api/v1/attributes/compare/').data['products'], [])
+
+    def test_query_count_is_flat(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def count(n):
+            from django.core.cache import cache
+            cache.clear()
+            cache.set('exchange_rates', {'GHS': 1, 'USD': 0.1}, None)
+            with CaptureQueriesContext(connection) as ctx:
+                self.get([p.pk for p in self.phones[:n]])
+            return len(ctx.captured_queries)
+        self.assertEqual(count(2), count(3))
+
+    def test_similar_items_from_the_same_category(self):
+        other_cat = Category.objects.create(title='Attr Shoes', main_category=self.cat.main_category)
+        Product.objects.create(title='Attr Shoe', vendor=self.vendor, status='published', price=Decimal('5'),
+                               sub_category=Sub_Category.objects.create(title='Attr Sneakers', category=other_cat))
+        res = APIClient().get(f'/api/v1/attributes/compare/similar/{self.phones[0].pk}/')
+        self.assertEqual(res.status_code, 200, res.content)
+        ids = [c['id'] for c in res.data['products']]
+        self.assertEqual(ids[0], self.phones[0].pk, "the product itself comes first")
+        self.assertEqual(set(ids[1:]), {self.phones[1].pk, self.phones[2].pk}, "no shoes next to phones")
+        self.assertEqual(APIClient().get('/api/v1/attributes/compare/similar/999999/').status_code, 404)
+
+    def test_no_similar_items_means_an_empty_table(self):
+        lone_sub = Sub_Category.objects.create(title='Attr Lonely', category=Category.objects.create(
+            title='Attr Lonely Cat', main_category=self.cat.main_category))
+        lone = Product.objects.create(title='Attr Lonely', vendor=self.vendor, status='published',
+                                      price=Decimal('5'), sub_category=lone_sub)
+        Product.objects.exclude(pk=lone.pk).update(status='draft')
+        res = APIClient().get(f'/api/v1/attributes/compare/similar/{lone.pk}/')
+        self.assertEqual(res.data['products'], [])
