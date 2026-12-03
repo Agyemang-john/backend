@@ -130,3 +130,38 @@ def forget_product_card(sender, instance, **kwargs):
     product_id = instance.pk if sender is Product else getattr(instance, 'product_id', None)
     if product_id:
         forget(product_id)
+
+
+# ── IndexNow (product/indexnow.py): tell Bing when a product page changes ──
+from django.db.models.signals import pre_save  # noqa: E402
+
+
+@receiver(pre_save, sender=Product)
+def remember_indexnow_state(sender, instance, **kwargs):
+    from product import indexnow
+    if not indexnow.enabled() or not instance.pk:
+        return
+    instance._indexnow_before = (Product.objects.filter(pk=instance.pk)
+                                 .values_list('status', 'slug').first())
+
+
+@receiver(post_save, sender=Product)
+@receiver(post_delete, sender=Product)
+def announce_product_change(sender, instance, **kwargs):
+    from product import indexnow
+    if not indexnow.enabled():
+        return
+    paths = []
+    if kwargs.get('signal') is post_delete:
+        # Its page is gone (now a 404).
+        if instance.status == 'published':
+            paths.append(indexnow.product_path(instance))
+    else:
+        before = getattr(instance, '_indexnow_before', None)
+        was_live = bool(before and before[0] == 'published')
+        if instance.status == 'published' or was_live:
+            # Live now: its page changed. Live before only: its page is gone.
+            paths.append(indexnow.product_path(instance))
+        if was_live and before[1] and before[1] != instance.slug:
+            paths.append(f'/{instance.sku}/{before[1]}')      # old address, now a redirect
+    indexnow.queue(*paths)

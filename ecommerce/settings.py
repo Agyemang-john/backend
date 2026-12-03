@@ -502,9 +502,19 @@ CHAT_REMINDER_AFTER_HOURS = config("CHAT_REMINDER_AFTER_HOURS", default=24, cast
 # Links in chat reminder SMS to sellers.
 SELLER_SITE_URL = config("SELLER_SITE_URL", default="https://seller.negromart.com")
 
+# IndexNow (product/indexnow.py): announces storefront page changes to Bing.
+# Off when blank. Must equal the key file the storefront serves at
+# <FRONTEND_BASE_URL>/<key>.txt (frontend/public/). Public by design, not a secret.
+INDEXNOW_KEY = config("INDEXNOW_KEY", default="")
+
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 
 CELERY_BEAT_SCHEDULE = {
+    # Send queued storefront URLs to IndexNow (Bing) every 5 minutes.
+    "indexnow-flush": {
+        "task": "product.tasks.indexnow_flush",
+        "schedule": 300,
+    },
     # Purge expired / used OTP records every 30 minutes
     "cleanup-expired-otps": {
         "task": "userauths.tasks.cleanup_expired_otps",

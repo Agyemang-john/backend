@@ -107,8 +107,9 @@ def sitemap_data():
         'sub_categories': rows(Sub_Category.objects.all(), by_sub),
         'brands': rows(Brand.objects.all(), by_brand),
         'vendors': rows(stores, by_store),
-        'collections': [{'slug': slug, 'lastmod': None}
-                        for slug in Collection.objects.filter(is_active=True).values_list('slug', flat=True)],
+        'collections': [{'slug': c.slug, 'lastmod': None}
+                        for c in Collection.objects.filter(is_active=True)
+                        if c.get_products_qs().filter(pk__in=products.values('pk')).exists()],
     }
 
 
@@ -225,8 +226,16 @@ class ProductDetailAPIView(APIView):
             try:
                 shared_data, product = get_cached_product_data(sku, slug, request)
             except Http404:
-                return Response({"error": "Product not found"}, status=status.HTTP_404_NOT_FOUND)
-            
+                # The slug follows the title, so an edited title leaves old
+                # links behind. The sku never changes: point them to the
+                # current address (the storefront answers with a 308).
+                current = (Product.published.filter(sku=sku).exclude(slug=slug)
+                           .values_list('slug', flat=True).first())
+                body = {"error": "Product not found"}
+                if current:
+                    body["redirect"] = f"/{sku}/{current}"
+                return Response(body, status=status.HTTP_404_NOT_FOUND)
+
             # Tracking is intentionally omitted here.
             # All view tracking (recently-viewed + analytics) is done client-side via
             # POST /api/v1/product/mark-viewed/ from ProductDetail.tsx useEffect.

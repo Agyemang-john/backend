@@ -29,8 +29,9 @@ class SitemapDataTests(CardFixtures):
         self.product('Draft Tee', status='draft')
         empty_sub = Sub_Category.objects.create(title='Nothing Here', category=self.sub.category)
         empty_brand = Brand.objects.create(title='Empty Brand')
-        Collection.objects.create(title='Christmas', slug='christmas', is_active=True)
-        Collection.objects.create(title='Old', slug='old', is_active=False)
+        Collection.objects.create(title='Christmas', slug='christmas', is_active=True).products.add(live)
+        Collection.objects.create(title='Empty', slug='empty', is_active=True)
+        Collection.objects.create(title='Old', slug='old', is_active=False).products.add(live)
 
         data = self.get()
         self.assertEqual([p['sku'] for p in data['products']], [live.sku])
@@ -67,3 +68,23 @@ class SitemapDataTests(CardFixtures):
         data = self.get()
         self.assertEqual(data['vendors'], [])
         self.assertNotIn(other.sku, {p['sku'] for p in data['products']})
+
+
+class RenamedProductTests(CardFixtures):
+    """An edited title changes the slug; the old link must lead to the new one."""
+
+    def test_old_slug_points_to_current_address(self):
+        tee = self.product('Blue Tee')
+        old_slug = tee.slug
+        tee.title = 'Navy Blue Tee'
+        tee.save()
+        res = APIClient().get(f'/api/v1/product/{tee.sku}/{old_slug}/')
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(res.json()['redirect'], f'/{tee.sku}/{tee.slug}')
+
+    def test_unknown_or_unpublished_has_no_redirect(self):
+        draft = self.product('Draft', status='draft')
+        for sku in (draft.sku, 'SKU000'):
+            res = APIClient().get(f'/api/v1/product/{sku}/whatever/')
+            self.assertEqual(res.status_code, 404)
+            self.assertNotIn('redirect', res.json())

@@ -715,3 +715,10 @@ def purge_old_search_terms():
     from .search_trends import purge_old_terms
     deleted = purge_old_terms()
     logger.info("purge_old_search_terms: deleted %d rows", deleted)
+
+
+@shared_task(ignore_result=True)
+def indexnow_flush():
+    """Send the queued storefront URLs to IndexNow (Bing). Every 5 minutes via beat."""
+    from product import indexnow
+    indexnow.flush()
