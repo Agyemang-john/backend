@@ -209,11 +209,14 @@ def _style_of(category):
     return None
 
 
-def _occasion_theme(country=None):
-    """(occasion title, [sub ids]) for a dated occasion live today, else None."""
+def _occasion_theme():
+    """
+    (occasion title, [sub ids]) for a dated occasion live today, else None.
+    Only occasions open to every country: these cards are the same for everyone.
+    """
     from product.models import Occasion, OccasionSection, Product
     today = timezone.localdate()
-    countries = Q(countries__isnull=True) | (Q(countries__code__iexact=country) if country else Q(pk__in=[]))
+    countries = Q(countries__isnull=True)
     occasions = (Occasion.objects.filter(is_active=True)
                  .filter(Q(start_date__isnull=False) | Q(end_date__isnull=False))   # seasonal, not evergreen
                  .filter(Q(start_date__isnull=True) | Q(start_date__lte=today))
@@ -251,11 +254,24 @@ def _spotlight_department(slot):
     return Category.objects.filter(pk=dept_id).first()
 
 
-def _shared_plan(slot, country=None):
-    """Ids and titles for the three cards everyone sees this slot."""
+def _shared_plan(slot):
+    """
+    Ids and titles for the three cards everyone sees this slot. Worked out once
+    per slot and kept for the whole slot, so the server-rendered page and every
+    later request agree even when the scores refresh mid-slot.
+    """
+    key = f'home_plan_v1:{slot}'
+    plan = cache.get(key)
+    if plan is None:
+        plan = _make_shared_plan(slot)
+        cache.set(key, plan, SLOT_SECONDS + 3600)
+    return {level: (dict(title), list(ids)) for level, (title, ids) in plan.items()}
+
+
+def _make_shared_plan(slot):
     rng = _rng('titles', slot)
     plan = {}
-    occasion = _occasion_theme(country)
+    occasion = _occasion_theme()
     dept = None if occasion else (_spotlight_department(slot) if slot % 2 == 0 else None)
 
     if occasion:
@@ -317,6 +333,7 @@ def generic_lists(request, slot=None):
 def _product_weights(request):
     """{product_id: weight} from recent views, the cart and recent orders."""
     weights = defaultdict(float)
+    viewed_weight = {}
     user = request.user if request.user.is_authenticated else None
     if user is not None:
         from product.models import RecentlyViewedProduct
@@ -330,6 +347,7 @@ def _product_weights(request):
             viewed = []
     for pos, pid in enumerate(viewed):
         weights[pid] += 1.0 / (1 + 0.15 * pos)      # newer views count more
+        viewed_weight[pid] = True
     if user is not None:
         from order.models import CartItem, OrderProduct
         for pid in CartItem.objects.filter(cart__user=user).values_list('product_id', flat=True)[:50]:
@@ -340,20 +358,22 @@ def _product_weights(request):
                     .values_list('product_id', flat=True)[:50]):
             weights[pid] += 1.5
     weights.pop(None, None)
-    return weights
+    return weights, set(viewed_weight)
 
 
 def _affinity(request):
     """Shopper's interests, best first, and the product that most shows each one."""
     from product.models import Product
-    weights = _product_weights(request)
+    weights, viewed = _product_weights(request)
     if not weights:
         return None
     sub, brand, cat = defaultdict(float), defaultdict(float), defaultdict(float)
     top_product, brand_title = {}, {}
-    for p in Product.objects.filter(pk__in=weights.keys()).values(
+    seen_published = False
+    for p in Product.published.filter(pk__in=weights.keys()).values(
             'id', 'title', 'sub_category_id', 'brand_id', 'brand__title', 'sub_category__category_id'):
         w = weights[p['id']]
+        seen_published = seen_published or p['id'] in viewed
         if p['sub_category_id']:
             sub[p['sub_category_id']] += w
             best = top_product.get(p['sub_category_id'])
@@ -368,24 +388,21 @@ def _affinity(request):
     def ranked(d):
         return [k for k, _ in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))]
     return {'sub': ranked(sub), 'brand': ranked(brand), 'cat': ranked(cat),
-            'product_title': {k: v[1] for k, v in top_product.items()}, 'brand_title': brand_title}
-
-
-def _country(request):
-    code = (request.headers.get('X-Country') or '').strip()[:2]
-    return code.upper() or None
+            'product_title': {k: v[1] for k, v in top_product.items()}, 'brand_title': brand_title,
+            'recently_viewed': seen_published}
 
 
 def home_cards(request, slot=None):
     """
     The three cards for this shopper:
-      {"personalized": bool, "cards": [{"title": {key, vars}, "type", "items"}, ...]}
+        {"personalized": bool, "recently_viewed": bool,
+       "cards": [{"title": {key, vars}, "type", "items"}, ...]}
     title.key is an i18n key with {name}/{dept}/{product}/{brand} values;
     type is the link prefix (/category/, /brand/, /cp/).
     """
     slot = current_slot() if slot is None else slot
     rng = _rng('titles-me', slot)
-    plan = _shared_plan(slot, _country(request))
+    plan = _shared_plan(slot)
     aff = _affinity(request)
     stats = _group_stats()
     shoppable = {level: {s[0] for s in _scored(level)} for level in ('sub', 'brand')}
@@ -419,6 +436,9 @@ def home_cards(request, slot=None):
 
     return {
         'personalized': bool(own_subs or own_brands),
+        # Whether the "Recently viewed" card has anything (the storefront
+        # remembers both, so the next homepage is drawn right the first time).
+        'recently_viewed': bool(aff and aff['recently_viewed']),
         'cards': [{'title': plan[level][0], 'type': CARD_TYPES[level],
                    'items': _serialize(level, plan[level][1], request)}
                   for level in ('sub', 'brand', 'cat')],

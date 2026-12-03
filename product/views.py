@@ -59,32 +59,73 @@ class AddProductReviewView(APIView):
         return ProductReviewListView().post(request, int(product_id))
 
 
+SITEMAP_CACHE_KEY = 'sitemap_data_v2'
+SITEMAP_TTL = 3600
+
+
+def sitemap_data():
+    """
+    Every public page worth indexing, with when it last really changed.
+
+    Only pages with something to show: published products (one per catalogue
+    item: the buy-box offer, the other stores' copies are the same item),
+    departments / sub-categories / brands / stores that have such products,
+    and live collections. "lastmod" is the newest product change on the page,
+    so search engines can trust it (a lastmod that is always "now" gets ignored).
+    """
+    from django.db.models.functions import Coalesce
+    from vendor.models import Vendor as Store
+
+    def iso(value):
+        return value.isoformat() if value else None
+
+    lastmod = Coalesce('updated', 'date')
+    products = (Product.published.filter(is_buybox_winner=True)
+                .exclude(slug='').annotate(lastmod=lastmod))
+
+    def newest_per(field):
+        rows = (products.exclude(**{f'{field}__isnull': True}).order_by()
+                .values(field).annotate(m=Max('lastmod')))
+        return {r[field]: r['m'] for r in rows}
+
+    by_sub = newest_per('sub_category_id')
+    by_cat = newest_per('sub_category__category_id')
+    by_brand = newest_per('brand_id')
+    by_store = newest_per('vendor_id')
+
+    def rows(qs, newest):
+        return [{'slug': slug, 'lastmod': iso(newest.get(pk))}
+                for pk, slug in qs.filter(pk__in=newest.keys()).exclude(slug__isnull=True)
+                .exclude(slug='').values_list('pk', 'slug')]
+
+    stores = Store.objects.filter(is_approved=True, is_suspended=False, shop_paused=False,
+                                  inactivity_auto_closed=False)
+    return {
+        'products': [{'sku': p['sku'], 'slug': p['slug'], 'lastmod': iso(p['lastmod'])}
+                     for p in products.order_by('-trending_score').values('sku', 'slug', 'lastmod')],
+        'categories': rows(Category.objects.all(), by_cat),
+        'sub_categories': rows(Sub_Category.objects.all(), by_sub),
+        'brands': rows(Brand.objects.all(), by_brand),
+        'vendors': rows(stores, by_store),
+        'collections': [{'slug': slug, 'lastmod': None}
+                        for slug in Collection.objects.filter(is_active=True).values_list('slug', flat=True)],
+    }
+
+
 class SitemapDataAPIView(APIView):
+    """
+    GET /api/v1/product/sitemap-data/ for the storefront's sitemap.xml.
+    Plain slugs and dates from .values(): serializing every product in full
+    was slow enough to time out, and the storefront then served an empty sitemap.
+    """
     permission_classes = [AllowAny]
 
     def get(self, request):
-        # Fetch data
-        products = Product.published.all().order_by('-trending_score')
-        categories = Category.objects.all().order_by('-engagement_score')
-        sub_categories = Sub_Category.objects.all().order_by('-engagement_score')
-        brands = Brand.objects.all().order_by('-engagement_score')
-        vendors = Vendor.objects.filter(is_approved=True).order_by('-views')
-
-        # Serialize
-        serialized_products = ProductSerializer(products, many=True, context={'request': request}).data
-        serialized_categories = CategorySerializer(categories, many=True, context={'request': request}).data
-        serialized_sub_categories = SubCategorySerializer(sub_categories, many=True, context={'request': request}).data
-        serialized_brands = BrandSerializer(brands, many=True, context={'request': request}).data
-        serialized_vendors = VendorSerializer(vendors, many=True, context={'request': request}).data
-
-        # Return everything together
-        return Response({
-            "products": serialized_products,
-            "categories": serialized_categories,
-            "sub_categories": serialized_sub_categories,
-            "brands": serialized_brands,
-            "vendors": serialized_vendors,
-        })
+        data = cache.get(SITEMAP_CACHE_KEY)
+        if data is None:
+            data = sitemap_data()
+            cache.set(SITEMAP_CACHE_KEY, data, SITEMAP_TTL)
+        return Response(data)
     
 
 

@@ -129,9 +129,43 @@ class HomeCategoryTests(CardFixtures):
         self.assertEqual(title['vars'], {'name': 'Christmas'})
         self.assertEqual(set(ids[:3]), {s.id for s in self.subs[:3]})
         self.assertEqual(len(ids), 4)
-        # Finished occasions don't.
+        # Finished occasions don't (from the next slot: a slot's cards are fixed).
         Occasion.objects.filter(pk=occ.pk).update(end_date=today - timedelta(days=1))
+        self.assertEqual(hc._shared_plan(5)['sub'][0]['vars'], {'name': 'Christmas'})
+        self.assertIn(hc._shared_plan(7)['sub'][0]['key'], MIXED)
+
+    def test_country_only_occasions_stay_off_the_shared_cards(self):
+        from address.models import Country
+        today = timezone.localdate()
+        occ = Occasion.objects.create(title='Independence Day', slug='independence',
+                                      start_date=today - timedelta(days=1), end_date=today + timedelta(days=1))
+        country = Country.objects.first() or Country.objects.create(name='Ghana', code='GH')
+        occ.countries.add(country)
+        col = Collection.objects.create(slug='gh-picks', title='Picks')
+        col.auto_sub_categories.set(self.subs[:3])
+        OccasionSection.objects.create(occasion=occ, title='Picks', collection=col)
         self.assertIn(hc._shared_plan(5)['sub'][0]['key'], MIXED)
+        res = APIClient().get(URL, HTTP_X_COUNTRY=country.code)
+        self.assertIn(res.data['cards'][0]['title']['key'], MIXED)
+
+    def test_a_slot_keeps_its_cards_when_scores_refresh(self):
+        slot = 11
+        before = hc._shared_plan(slot)
+        # Scores change a lot mid-slot (the 10-minute stats refresh)...
+        Product.objects.update(trending_score=0)
+        Product.objects.filter(sub_category=self.subs[0]).update(trending_score=1e6)
+        cache.delete_many(['home_cat_stats_v2'] + [f'home_cat_scored_v2:{l}' for l in ('sub', 'brand', 'cat')])
+        # ...but the cards shown during this slot don't.
+        self.assertEqual(hc._shared_plan(slot), before)
+
+    def test_guest_gets_exactly_what_the_page_rendered(self):
+        index = APIClient().get('/api/index/').data
+        Product.objects.update(trending_score=0)          # scores refresh in between
+        cache.delete_many(['home_cat_stats_v2'] + [f'home_cat_scored_v2:{l}' for l in ('sub', 'brand', 'cat')])
+        cards = APIClient().get(URL).data['cards']
+        for card, name in zip(cards, ('subcategories', 'brands', 'popular_categories')):
+            self.assertEqual([i['id'] for i in card['items']], [i['id'] for i in index[name]])
+            self.assertEqual(card['title'], index['card_titles'][name])
 
     def test_index_carries_the_lists_and_their_titles(self):
         res = APIClient().get('/api/index/')
@@ -145,6 +179,7 @@ class HomeCategoryTests(CardFixtures):
         res = APIClient().get(URL)
         self.assertEqual(res.status_code, 200)
         self.assertFalse(res.data['personalized'])
+        self.assertFalse(res.data['recently_viewed'])
         self.assertEqual([c['type'] for c in res.data['cards']], ['category', 'brand', 'cp'])
         self.assertTrue(all(len(c['items']) == 4 for c in res.data['cards']))
         self.assertTrue(all(c['title']['key'].startswith('home.t.') for c in res.data['cards']))
@@ -164,6 +199,7 @@ class HomeCategoryTests(CardFixtures):
 
         data = api.get(URL).data
         self.assertTrue(data['personalized'])
+        self.assertTrue(data['recently_viewed'])
         subs, brands, cats = data['cards']
         self.assertIn(subs['title']['key'], set(hc.KEEP_TITLES))
         self.assertEqual([i['id'] for i in subs['items']][:2], [low_b.id, low_a.id])   # cart counts more
@@ -192,6 +228,14 @@ class HomeCategoryTests(CardFixtures):
         title = api.get(URL).data['cards'][0]['title']['vars']['product']
         self.assertEqual(len(title), hc.TITLE_CHARS)
         self.assertTrue(title.endswith('…'))
+
+    def test_cart_only_shopper_has_no_recently_viewed(self):
+        shopper, api = self.shopper(5)
+        cart = Cart.objects.create(user=shopper)
+        CartItem.objects.create(cart=cart, product=Product.objects.get(sub_category=self.subs[2]), quantity=1)
+        data = api.get(URL).data
+        self.assertTrue(data['personalized'])
+        self.assertFalse(data['recently_viewed'])
 
     def test_interest_that_sold_out_is_skipped(self):
         shopper, api = self.shopper(4)
