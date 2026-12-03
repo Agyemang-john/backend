@@ -229,10 +229,12 @@ class CheckoutTests(CouponTestCase):
         get.return_value = paystack('REF-COUPON', expected)
         res = self.api.get(VERIFY.format('REF-COUPON'))
         self.assertEqual(res.status_code, 200, res.content)
-        kwargs = task.call_args.kwargs
-        self.assertEqual(kwargs['coupons'], [{'id': coupon.id, 'discount': '20.00'}])
-        self.assertEqual(kwargs['code_id'], coupon.id)
-        self.assertEqual(sum(Decimal(i['discount']) for i in kwargs['cart_items_data']), Decimal('20.00'))
+        task.assert_not_called()   # the order is built in the request
+        order = Order.objects.get(pk=res.data['order_id'])
+        self.assertEqual(order.discount_total, Decimal('20.00'))
+        self.assertEqual(sum(l.discount for l in order.order_products.all()), Decimal('20.00'))
+        coupon.refresh_from_db()
+        self.assertEqual(coupon.used_count, 1)
         self.assertIsNone(Cart.objects.get(pk=cart.pk).coupon_id)
 
     def test_paid_order_task_records_coupon(self):

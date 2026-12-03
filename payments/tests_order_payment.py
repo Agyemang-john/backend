@@ -13,7 +13,7 @@ from unittest import mock
 from rest_framework.test import APIClient
 
 from address.models import Address
-from order.models import Cart, CartItem
+from order.models import Cart, CartItem, Order
 from payments.models import Payment, PaymentTransaction
 from product.tests_flash_sales import FlashSaleTestCase, make_user
 
@@ -60,8 +60,45 @@ class OrderPaymentVerifyTests(FlashSaleTestCase):
         self.get.return_value = paystack('REF-OK', self.expected_pesewas())
         res = self.customer_api.get(VERIFY.format('REF-OK'))
         self.assertEqual(res.status_code, 200, res.data)
-        self.task.assert_called_once()
+        # Built right away, so the thank-you page has its number and receipt.
+        order = Order.objects.get(user=self.customer)
+        self.assertEqual((res.data['order_id'], res.data['order_number']), (order.id, order.order_number))
+        self.assertTrue(order.is_ordered)
+        self.assertEqual(order.order_products.count(), 1)
+        self.assertFalse(CartItem.objects.filter(cart__user=self.customer).exists())
+        self.task.assert_not_called()
         self.assertTrue(Payment.objects.filter(ref='REF-OK', user=self.customer).exists())
+        # The receipt can be downloaded straight away.
+        pdf = self.customer_api.get(f"/api/v1/order/receipt/{order.id}/")
+        self.assertEqual(pdf.status_code, 200)
+        self.assertEqual(pdf['Content-Type'], 'application/pdf')
+
+    def test_payment_email_falls_back_to_the_account(self):
+        # The address in setUp has no email; Paystack needs one to open.
+        res = self.customer_api.get('/api/v1/order/address/default/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['pay_email'], self.customer.email)
+
+    def test_failed_build_is_queued_and_page_can_wait(self):
+        self.get.return_value = paystack('REF-LATER', self.expected_pesewas())
+        with mock.patch('payments.views.build_paid_order', side_effect=RuntimeError('db hiccup')),                 self.captureOnCommitCallbacks(execute=True):
+            res = self.customer_api.get(VERIFY.format('REF-LATER'))
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIsNone(res.data['order_id'])
+        self.task.assert_called_once()
+        self.assertTrue(Payment.objects.filter(ref='REF-LATER').exists())   # payment kept
+
+        # The task builds it; asking again (cart now empty) returns the order,
+        # without calling Paystack again.
+        from payments.tasks import build_paid_order
+        order = build_paid_order(**self.task.call_args.kwargs)
+        self.get.reset_mock()
+        again = self.customer_api.get(VERIFY.format('REF-LATER'))
+        self.assertEqual((again.status_code, again.data['order_id']), (200, order.id))
+        self.get.assert_not_called()
+        # Built once per payment, even if the task runs twice.
+        self.assertEqual(build_paid_order(**self.task.call_args.kwargs).id, order.id)
+        self.assertEqual(Order.objects.filter(user=self.customer).count(), 1)
 
     def test_underpayment_is_refused(self):
         self.get.return_value = paystack('REF-LOW', 100)   # 1 cedi for a 200 cedi cart
@@ -83,13 +120,16 @@ class OrderPaymentVerifyTests(FlashSaleTestCase):
         self.fill_cart(thief)
         res = self.shopper(thief).get(VERIFY.format('REF-ONE'))
         self.assertEqual(res.status_code, 409)
-        self.assertEqual(self.task.call_count, 1)
+        self.assertEqual(Order.objects.count(), 1)
+        self.assertFalse(Order.objects.filter(user=thief).exists())
 
     def test_same_account_repeat_does_not_create_second_order(self):
         self.get.return_value = paystack('REF-TWICE', self.expected_pesewas())
-        self.customer_api.get(VERIFY.format('REF-TWICE'))
-        self.assertEqual(self.customer_api.get(VERIFY.format('REF-TWICE')).status_code, 200)
-        self.assertEqual(self.task.call_count, 1)
+        first = self.customer_api.get(VERIFY.format('REF-TWICE'))
+        second = self.customer_api.get(VERIFY.format('REF-TWICE'))
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.data['order_id'], first.data['order_id'])
+        self.assertEqual(Order.objects.filter(user=self.customer).count(), 1)
 
     def test_subscription_payment_cannot_buy_goods(self):
         PaymentTransaction.objects.create(vendor=self.vendor, transaction_type='initial',

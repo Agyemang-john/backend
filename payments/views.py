@@ -27,7 +27,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
-from .tasks import create_order_from_payment_task
+from .tasks import build_paid_order, create_order_from_payment_task
 # Billing is limited to team roles with the finance capability; owners always qualify.
 from vendor.access import get_finance_vendor
 
@@ -236,6 +236,18 @@ class VerifyPaymentAPIView(APIView):
     def get(self, request, reference):
         user = request.user
 
+        reference = str(reference).strip()
+        if not _REFERENCE_RE.match(reference):
+            return Response({"status": "failed", "message": "Invalid payment reference"},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        # Asked again (a retry, or the order page waiting for a queued order):
+        # answer from what was recorded. The cart is empty by now, so this has
+        # to come before the cart checks.
+        existing = Payment.objects.filter(ref=reference).first()
+        if existing is not None and existing.user_id == user.id:
+            return Response(self._placed(existing, reference))
+
         # Basic validations
         cart = Cart.objects.filter(user=user).first()
         if not cart or not cart.cart_items.exists():
@@ -250,11 +262,6 @@ class VerifyPaymentAPIView(APIView):
                 {"status": "failed", "message": "No active address found"},
                 status=status.HTTP_400_BAD_REQUEST
             )
-
-        reference = str(reference).strip()
-        if not _REFERENCE_RE.match(reference):
-            return Response({"status": "failed", "message": "Invalid payment reference"},
-                            status=status.HTTP_400_BAD_REQUEST)
 
         # Verify payment with Paystack
         url = f"https://api.paystack.co/transaction/verify/{reference}"
@@ -300,15 +307,7 @@ class VerifyPaymentAPIView(APIView):
                                 status=status.HTTP_409_CONFLICT)
 
             if existing is not None:
-                order = Order.objects.filter(payment_id=existing.id, user=user).first()
-                return Response({
-                    "status": "success",
-                    "message": "Payment already processed" if order else
-                               "Payment verified. Your order is being processed...",
-                    "order_id": order.id if order else None,
-                    "order_number": order.order_number if order else None,
-                    "reference": reference,
-                })
+                return Response(self._placed(existing, reference))
 
             # The amount was chosen in the browser, so check it against what
             # the cart costs now, in the currency the cart is priced in. The
@@ -339,49 +338,63 @@ class VerifyPaymentAPIView(APIView):
                 email=(payment_data.get("customer") or {}).get("email") or user.email,
             )
 
-        # Serialize cart items for Celery (avoid passing queryset). Prices are
-        # fixed here, at payment time, so the order matches what was charged
-        # even if a flash sale ends before the task runs.
-        cart_items_data = []
-        for item in cart.cart_items.select_related('product', 'variant').all():
-            pricing = item.pricing
-            cart_items_data.append({
-                "product_id": item.product.id,
-                "variant_id": item.variant.id if item.variant else None,
-                "quantity": item.quantity,
-                "delivery_option_id": item.delivery_option.id if item.delivery_option else None,
-                "amount": str(pricing['amount']),
-                "flash_sale_id": pricing['flash_sale'].id if pricing['flash_sale'] else None,
-                "flash_units": pricing['flash_units'],
-                "discount": str(quote.share(item.pk)),
-                "seller_discount": str(quote.seller_share(item.pk)),
-            })
-        coupons_data = quote.redemptions()
-        code_id = cart.coupon_id
-        if cart.coupon_id:
-            # The cart outlives the order; don't carry the code to the next one.
-            Cart.objects.filter(pk=cart.pk).update(coupon=None)
+            # Prices are fixed here, at payment time, so the order matches what
+            # was charged even if a flash sale ends a moment later.
+            cart_items_data = []
+            for item in cart.cart_items.select_related('product', 'variant').all():
+                pricing = item.pricing
+                cart_items_data.append({
+                    "product_id": item.product.id,
+                    "variant_id": item.variant.id if item.variant else None,
+                    "quantity": item.quantity,
+                    "delivery_option_id": item.delivery_option.id if item.delivery_option else None,
+                    "amount": str(pricing['amount']),
+                    "flash_sale_id": pricing['flash_sale'].id if pricing['flash_sale'] else None,
+                    "flash_units": pricing['flash_units'],
+                    "discount": str(quote.share(item.pk)),
+                    "seller_discount": str(quote.seller_share(item.pk)),
+                })
+            order_args = dict(
+                user_id=user.id,
+                payment_data=payment_data,
+                payment_id=payment.id,
+                cart_items_data=cart_items_data,
+                address_id=address.id,
+                ip=client_ip(request)[:20],
+                reference=reference,
+                coupons=quote.redemptions(),
+                code_id=cart.coupon_id,
+            )
+            if cart.coupon_id:
+                # The cart outlives the order; don't carry the code to the next one.
+                Cart.objects.filter(pk=cart.pk).update(coupon=None)
 
-        # Offload heavy work to Celery
-        create_order_from_payment_task.delay(
-            user_id=user.id,
-            payment_data=payment_data,
-            payment_id=payment.id,
-            cart_items_data=cart_items_data,
-            address_id=address.id,
-            ip=client_ip(request),
-            reference=reference,
-            coupons=coupons_data,
-            code_id=code_id,
-        )
+            # Build the order now, so the thank-you page has its number and
+            # receipt straight away. The payment is recorded whatever happens:
+            # if building fails, only the savepoint rolls back and the order
+            # is retried in the background (the page waits for it).
+            order = None
+            try:
+                with transaction.atomic():
+                    order = build_paid_order(**order_args)
+            except Exception:
+                logger.exception("Order build failed for payment %s; queued for retry", reference)
+                transaction.on_commit(lambda: create_order_from_payment_task.delay(**order_args))
 
-        # Immediate success response to user
-        return Response({
+        return Response(self._placed(payment, reference, order), status=status.HTTP_200_OK)
+
+    @staticmethod
+    def _placed(payment, reference, order=None):
+        if order is None:
+            order = Order.objects.filter(payment_id=payment.id).first()
+        return {
             "status": "success",
-            "message": "Payment verified successfully. Your order is being processed...",
+            "message": "Order placed." if order else "Payment received. Your order is being processed...",
+            "order_id": order.id if order else None,
+            "order_number": order.order_number if order else None,
             "reference": reference,
-        }, status=status.HTTP_200_OK)
-    
+        }
+
 # subscriptions/views.py
 """
 Thin views. All logic lives in services.py.

@@ -349,7 +349,9 @@ def update_category_engagement_scores():
         category.save(update_fields=['engagement_score'])
 
     _cache.delete("top_engaged_category")
-    _cache.delete("homepage_main_v1")
+    from core.home_categories import current_slot
+    _cache.delete(f"homepage_main_v2:{current_slot()}")
+    _cache.delete_many(["home_cat_stats_v2"] + [f"home_cat_scored_v2:{l}" for l in ("sub", "brand", "cat")])
     return "Category engagement scores updated."
 
 

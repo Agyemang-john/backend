@@ -19,6 +19,7 @@ urlpatterns = [
     path('top-category/', TopEngagedCategoryView.as_view(), name='top-category'),
     path('category/<slug:slug>/', CategoryDetailView.as_view(), name='category-detail'),
     path('index/', MainAPIView.as_view(), name='index'),
+    path('home/categories/', HomeCategoryCardsView.as_view(), name='home-category-cards'),
     path('searched-products/', SearchedProducts.as_view(), name='searched-products'),
     path('search-history/', SearchHistoryView.as_view(), name='search-history'),
     path('community/links/', SocialLinksView.as_view(), name='community-links'),

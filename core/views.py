@@ -174,7 +174,10 @@ class MainAPIView(APIView):
     permission_classes = [AllowAny]   # public
 
     def get(self, request, *args, **kwargs):
-        cache_key = "homepage_main_v1"
+        # The category cards rotate every few hours (core/home_categories.py),
+        # so the slot is part of the key.
+        from .home_categories import current_slot, generic_lists
+        cache_key = f"homepage_main_v2:{current_slot()}"
         cached_data = cache.get(cache_key)
 
         if not cached_data:
@@ -186,16 +189,10 @@ class MainAPIView(APIView):
                 Product.published.all()
                 .order_by('-trending_score', '-views')[:8]
             )
-            top_brands = Brand.objects.order_by('-engagement_score')[:4]
-            subcategories = Sub_Category.objects.order_by('-engagement_score')[:4]
-            popular_categories = Category.objects.order_by('-engagement_score')[:4]
-
             cached_data = {
                 "new_products": list(HomepageProductSerializer(new_products_qs, many=True, context={'request': request}).data),
                 "most_popular": list(HomepageProductSerializer(most_popular_qs, many=True, context={'request': request}).data),
-                "brands": BrandSerializer(top_brands, many=True, context={'request': request}).data,
-                "subcategories": SubCategorySerializer(subcategories, many=True, context={'request': request}).data,
-                "popular_categories": PopularCategorySerializer(popular_categories, many=True, context={'request': request}).data,
+                **generic_lists(request),
             }
             cache.set(cache_key, cached_data, timeout=600)
 
@@ -209,9 +206,26 @@ class MainAPIView(APIView):
             "brands": cached_data["brands"],
             "subcategories": cached_data["subcategories"],
             "popular_categories": cached_data["popular_categories"],
+            "card_titles": cached_data.get("card_titles", {}),
         }
 
         return Response(response_data, status=status.HTTP_200_OK)
+
+
+class HomeCategoryCardsView(APIView):
+    """
+    GET /api/home/categories/
+    The homepage category cards for this shopper (core/home_categories.py):
+    "Keep shopping for" / "Brands for you" from their views, cart and recent
+    orders, else this slot's trending rotation. Asked for after the page loads.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        from .home_categories import home_cards
+        resp = Response(home_cards(request))
+        resp['Cache-Control'] = 'private, no-store'
+        return resp
 
 
 class SearchedProducts(APIView):

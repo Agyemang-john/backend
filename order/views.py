@@ -735,7 +735,10 @@ class DefaultAddressAPIView(APIView):
             )
 
         serializer = AddressSerializer(address, context={'request': request})
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        data = dict(serializer.data)
+        # Paystack won't open without an email, and the address one is optional.
+        data['pay_email'] = address.email or user.email
+        return Response(data, status=status.HTTP_200_OK)
 
 
 from reportlab.pdfgen import canvas
