@@ -334,6 +334,17 @@ class Product(models.Model):
     mfd = models.DateTimeField(auto_now_add=False, null=True, blank=True)
     return_period_days = models.PositiveIntegerField(default=0)
     warranty_period_days = models.PositiveIntegerField(default=0)
+    # How shoppers may pay for this product, the seller's choice (order/payment_split.py).
+    # Deposits are a paid-plan feature (SubscriptionPlan.can_take_deposits).
+    PAY_FULL, PAY_ON_DELIVERY, PAY_DEPOSIT = 'full', 'cod', 'deposit'
+    PAYMENT_OPTION_CHOICES = [
+        (PAY_FULL, 'Pay in full online'),
+        (PAY_ON_DELIVERY, 'Pay on delivery allowed'),
+        (PAY_DEPOSIT, 'Deposit online, rest on delivery'),
+    ]
+    DEPOSIT_PERCENTS = (30, 50, 70)
+    payment_option = models.CharField(max_length=8, choices=PAYMENT_OPTION_CHOICES, default=PAY_FULL)
+    deposit_percent = models.PositiveSmallIntegerField(default=0, help_text="30, 50 or 70 when payment_option is 'deposit'.")
     trending_score = models.FloatField(default=0.0, db_index=True)
     deals_of_the_day = models.BooleanField(default=False)
     recommended_for_you = models.BooleanField(default=False)

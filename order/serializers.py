@@ -284,6 +284,8 @@ class OrderProductSerializer(serializers.ModelSerializer):
             'delivery_range',
             'delivery_option_name',
             'sourcing',
+            'canceled_by',
+            'refund_reason',
         ]
 
     def get_product_title(self, obj):

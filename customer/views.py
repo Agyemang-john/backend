@@ -69,7 +69,8 @@ class OrderDetailView(APIView):
             ).prefetch_related(
                 'order_products__product',
                 'order_products__variant',
-                'order_products__selected_delivery_option'
+                'order_products__selected_delivery_option',
+                'order_products__shipments',  # can_cancel (order/cancellation.py)
             ).get(id=id, user=request.user)
             serializer = OrderSerializer(order, context={'request': request, 'include_returns': True})
             return Response(serializer.data)
@@ -90,7 +91,8 @@ class UserOrdersView(APIView):
             ).prefetch_related(
                 'order_products__product',
                 'order_products__variant',
-                'order_products__selected_delivery_option'
+                'order_products__selected_delivery_option',
+                'order_products__shipments',  # can_cancel (order/cancellation.py)
             )
             serializer = OrderSerializer(orders, many=True, context={'request': request})
             return Response(serializer.data)

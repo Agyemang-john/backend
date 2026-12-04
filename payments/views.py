@@ -89,6 +89,19 @@ class PlaceOrderCODAPIView(APIView):
             return Response({"status": "failed", "code": "delivery_missing", "message": problem},
                             status=status.HTTP_400_BAD_REQUEST)
 
+        # Sellers decide per product (order/payment_split.py): an item that must
+        # be paid in full or needs a deposit can't go on a cash-only order.
+        from order.payment_split import split_cart
+        split = split_cart(cart, user=user)
+        if not split.available:
+            return Response({"status": "failed", "code": "cod_unavailable", "message": split.reason},
+                            status=status.HTTP_403_FORBIDDEN)
+        if split.upfront > 0:
+            return Response({"status": "failed", "code": "deposit_required", "upfront": str(split.upfront),
+                             "message": f"Some sellers ask for part of the price online first "
+                                        f"(GHS {split.upfront:,.2f}). Pay that now and the rest on delivery."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
         try:
             with transaction.atomic():
                 cart_items = cart.cart_items.select_related(
@@ -323,6 +336,20 @@ class VerifyPaymentAPIView(APIView):
             expected = _pesewas(cart.calculate_grand_total(quote=quote))
             paid = int(payment_data.get("amount") or 0)
             currency = (payment_data.get("currency") or "").upper()
+
+            # Pay on delivery with something due now (deposits / pay-in-full
+            # items, order/payment_split.py): the browser charged only the
+            # upfront part. Paying the whole amount is always a full payment.
+            split = None
+            metadata = payment_data.get("metadata")
+            wants_part = isinstance(metadata, dict) and metadata.get("payment_plan") == "part"
+            if wants_part and paid + AMOUNT_TOLERANCE_PESEWAS < expected:
+                from order.payment_split import split_cart
+                split = split_cart(cart, quote=quote, user=user)
+                if split.is_part_payment:
+                    expected = _pesewas(split.upfront)
+                else:
+                    split = None
             if currency != ORDER_CURRENCY or expected <= 0 or paid + AMOUNT_TOLERANCE_PESEWAS < expected:
                 logger.warning(
                     "Order payment mismatch ref=%s user=%s paid=%s %s expected=%s %s",
@@ -358,6 +385,8 @@ class VerifyPaymentAPIView(APIView):
                     "flash_units": pricing['flash_units'],
                     "discount": str(quote.share(item.pk)),
                     "seller_discount": str(quote.seller_share(item.pk)),
+                    # Part payments: this line's share paid online now.
+                    "prepaid": str(split.lines.get(item.pk, 0)) if split else None,
                 })
             order_args = dict(
                 user_id=user.id,
@@ -369,6 +398,8 @@ class VerifyPaymentAPIView(APIView):
                 reference=reference,
                 coupons=quote.redemptions(),
                 code_id=cart.coupon_id,
+                part_payment=({"total": str(split.total), "amount_paid": str(split.upfront),
+                               "balance_due": str(split.balance)} if split else None),
             )
             if cart.coupon_id:
                 # The cart outlives the order; don't carry the code to the next one.

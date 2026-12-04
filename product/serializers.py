@@ -153,6 +153,7 @@ class ProductSerializer(serializers.ModelSerializer):
     price = serializers.SerializerMethodField()
     old_price = serializers.SerializerMethodField()
     sourcing = serializers.SerializerMethodField()
+    payment = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -190,10 +191,16 @@ class ProductSerializer(serializers.ModelSerializer):
             "views",
             "currency",
             "sourcing",
+            "payment",
         ]
 
     def get_sourcing(self, obj):
         return product_sourcing.info(obj)
+
+    def get_payment(self, obj):
+        # How the seller lets shoppers pay: full / cod / deposit + percent (order/payment_split.py).
+        from order.payment_split import payment_label
+        return payment_label(obj)
 
     def get_currency(self, obj):
         request = self.context.get('request')

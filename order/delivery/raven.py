@@ -178,12 +178,16 @@ class RavenDeliveryProvider(DeliveryProvider):
         return {'weight_grams': max(grams, 1)}
 
     def _cod_minor(self, shipment, items):
-        """Cash the rider collects: this seller's lines plus their delivery fee."""
+        """
+        Cash the rider collects: this seller's lines (after coupons, less any
+        deposit paid online) plus their delivery fee (order/payment_split.py).
+        """
+        from order.payment_split import cash_to_collect
         order = shipment.order
-        if order.payment_method != 'cash_on_delivery':
+        if order.payment_method not in ('cash_on_delivery', 'part_payment'):
             return None
         fee = order.calculate_vendor_delivery_fee(shipment.vendor)
-        return _minor(sum(item.amount for item in items)) + _minor(getattr(fee, 'total', fee))
+        return _minor(cash_to_collect(order, items, getattr(fee, 'total', fee)))
 
     def _shipment_body(self, shipment, quote_id, service_code):
         items = list(shipment.items.exclude(status='canceled').select_related('product'))

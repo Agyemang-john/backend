@@ -29,6 +29,7 @@ def create_order_from_payment_task(
     coupon=None,
     coupons=None,
     code_id=None,
+    part_payment=None,
 ):
     """Fallback for VerifyPaymentAPIView: it builds the order right away and
     only queues this when that failed (or for tasks queued by older code)."""
@@ -38,7 +39,7 @@ def create_order_from_payment_task(
         build_paid_order(
             user_id=user_id, payment_data=payment_data, payment_id=payment_id,
             cart_items_data=cart_items_data, address_id=address_id, ip=ip,
-            reference=reference, coupons=coupons, code_id=code_id,
+            reference=reference, coupons=coupons, code_id=code_id, part_payment=part_payment,
         )
     except Exception as exc:
         logger.error(f"Failed to create order for payment {reference}: {exc}", exc_info=True)
@@ -46,7 +47,7 @@ def create_order_from_payment_task(
 
 
 def build_paid_order(*, user_id, payment_data, payment_id, cart_items_data, address_id, ip,
-                     reference, coupons=None, code_id=None):
+                     reference, coupons=None, code_id=None, part_payment=None):
     """
     The order for a verified Paystack payment. One order per payment: the
     payment row is locked and an order already built for it is returned, so the
@@ -70,11 +71,15 @@ def build_paid_order(*, user_id, payment_data, payment_id, cart_items_data, addr
         address = Address.objects.get(id=address_id)
         payment_amount = payment_data["amount"] / 100
 
-        # Create Order
+        # Part payment (order/payment_split.py): the deposit was paid online,
+        # the rest is collected on delivery; `total` is the whole order.
+        part = part_payment or {}
         order = Order.objects.create(
             user=user,
-            total=payment_amount,
-            payment_method='paystack',
+            total=Decimal(part["total"]) if part else payment_amount,
+            amount_paid=Decimal(part["amount_paid"]) if part else 0,
+            balance_due=Decimal(part["balance_due"]) if part else 0,
+            payment_method='part_payment' if part else 'paystack',
             payment_id=payment_id,
             status="pending",
             address=address,
@@ -117,6 +122,7 @@ def build_paid_order(*, user_id, payment_data, payment_id, cart_items_data, addr
                 # Coupon share, fixed at payment time (order/coupons.py)
                 discount=Decimal(item_data.get("discount") or 0),
                 seller_discount=Decimal(item_data.get("seller_discount") or 0),
+                prepaid_amount=Decimal(item_data.get("prepaid") or 0) if part else 0,
                 selected_delivery_option_id=item_data["delivery_option_id"],
                 **sourcing_snapshot(product, variant, delivery_option_id=item_data["delivery_option_id"]),
             ))

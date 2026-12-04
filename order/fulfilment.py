@@ -81,6 +81,7 @@ def seller_cancel_lines(order, vendor, reason):
     buyer's or a fraud cancellation does. Returns the lines cancelled.
     """
     from .models import Refund
+    from .payment_split import refund_for
     from .sourcing import _restock
 
     cancelled = []
@@ -90,10 +91,13 @@ def seller_cancel_lines(order, vendor, reason):
         for line in lines:
             line.status = 'canceled'
             line.refund_reason = f'Cancelled by the seller: {reason}'[:200]
-            line.save(update_fields=['status', 'refund_reason', 'date_updated'])
+            line.canceled_by = 'seller'
+            line.canceled_at = timezone.now()
+            line.save(update_fields=['status', 'refund_reason', 'canceled_by', 'canceled_at', 'date_updated'])
             _restock(line)
-            if order.payment_method != 'cash_on_delivery':
-                Refund.objects.create(order_product=line, amount=float(line.paid_amount), reason=line.refund_reason)
+            amount = refund_for(line)       # what was paid online for it (order/payment_split.py)
+            if amount > 0:
+                Refund.objects.create(order_product=line, amount=float(amount), reason=line.refund_reason)
             cancelled.append(line)
     return cancelled
 

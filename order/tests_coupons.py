@@ -47,7 +47,7 @@ class CouponTestCase(FlashSaleTestCase):
         lamp_sub = Sub_Category.objects.create(title='Desk lamps', category=self.lamp_cat)
         self.lamp = Product.objects.create(
             title='Desk Lamp', sub_category=lamp_sub, vendor=self.other, status='published',
-            price=Decimal('50.00'), total_quantity=50, brand=self.brand,
+            price=Decimal('50.00'), total_quantity=50, brand=self.brand, payment_option='cod',
         )
         Address.objects.create(user=self.customer, full_name='Ama', region='Greater Accra', town='Accra',
                                address='1 Test St', mobile='+233550001111', status=True)

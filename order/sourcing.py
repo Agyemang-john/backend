@@ -109,11 +109,15 @@ def cancel_line(line, user):
 
         line.status = 'canceled'
         line.refund_reason = 'Late delivery' if reason == 'late' else 'Cancelled before the seller ordered it'
-        line.save(update_fields=['status', 'refund_reason', 'date_updated'])
+        line.canceled_by = 'customer'
+        line.canceled_at = timezone.now()
+        line.save(update_fields=['status', 'refund_reason', 'canceled_by', 'canceled_at', 'date_updated'])
         _restock(line)
-        if order.payment_method != 'cash_on_delivery':
+        from .payment_split import refund_for
+        amount = refund_for(line)
+        if amount > 0:
             # Refunds are paid by Negromart staff (admin → Refunds).
-            Refund.objects.create(order_product=line, amount=float(line.paid_amount), reason=line.refund_reason)
+            Refund.objects.create(order_product=line, amount=float(amount), reason=line.refund_reason)
         order.status = status_from_lines(order)
         order.save(update_fields=['status', 'date_updated'])
 
@@ -133,14 +137,15 @@ def _notify_cancelled(line):
     from notification.utils import send_notification
     order = line.order
     title = line.product.title if line.product else 'An item'
-    paid = order.payment_method != 'cash_on_delivery'
+    from .payment_split import refund_for
+    refund = refund_for(line)
     if order.user:
         send_notification(
             recipient=order.user, verb='customer_order_cancelled', target=order,
             data={
                 'order_number': order.order_number,
                 'message': f"{title} was cancelled."
-                           + (f" Your refund of GHS {line.paid_amount:,.2f} is on its way." if paid else ""),
+                           + (f" Your refund of GHS {refund:,.2f} is on its way." if refund > 0 else ""),
                 'url': f"/dashboard/order-history/{order.id}/",
             },
         )

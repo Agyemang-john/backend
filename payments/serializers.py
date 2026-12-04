@@ -50,6 +50,7 @@ class SubscriptionPlanSerializer(serializers.ModelSerializer):
             'can_feature_products',
             'can_use_analytics',
             'can_offer_discounts',
+            'can_take_deposits',
             'can_access_bulk_upload',
             'can_use_storefront_customization',
             'priority_support',

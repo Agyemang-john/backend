@@ -645,6 +645,11 @@ class CartSummaryAPIView(APIView):
                 if (info := sourcing_info(item.product, item.variant))
             ],
         }
+        # Pay on delivery as the sellers set it per product (order/payment_split.py):
+        # whether it is offered, and what is paid now vs. to the rider (cedis).
+        if cart.cart_items.exists():
+            from .payment_split import split_cart
+            summary["pay_on_delivery"] = split_cart(cart, quote=quote, user=user).as_dict()
         return Response(summary, status=status.HTTP_200_OK)
 
 
@@ -804,3 +809,58 @@ class CancelSourcedItemView(APIView):
         except SourcingError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({"id": line.id, "status": line.status, "sourcing": line_info(line)})
+
+
+class CustomerCancelOrderView(APIView):
+    """
+    GET  /api/v1/order/<order_id>/cancel/  → reasons and which items can still be cancelled
+    POST /api/v1/order/<order_id>/cancel/  {items: [line ids] (all cancellable when left out),
+                                            reason, note?}
+    The shopper cancels items until the store ships them (order/cancellation.py).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def _order(self, request, order_id):
+        return get_object_or_404(Order, pk=order_id, user=request.user, is_ordered=True)
+
+    def get(self, request, order_id):
+        from .cancellation import CUSTOMER_CANCEL_REASONS, why_not
+        from .payment_split import refund_for
+        order = self._order(request, order_id)
+        lines = order.order_products.select_related('product', 'order').prefetch_related('shipments')
+        items = []
+        for line in lines:
+            problem = why_not(line)
+            # What was paid online for it: nothing for pay on delivery, the deposit for part payments.
+            items.append({"id": line.id, "can_cancel": problem is None, "why_not": problem,
+                          "refund": f"{refund_for(line):.2f}"})
+        return Response({
+            "reasons": [{"code": k, "label": v} for k, v in CUSTOMER_CANCEL_REASONS.items()],
+            "prepaid": order.payment_method != 'cash_on_delivery',
+            "part_payment": order.payment_method == 'part_payment',
+            "items": items,
+        })
+
+    def post(self, request, order_id):
+        from .cancellation import CancelError, cancel_for_customer
+        from .delivery.base import DeliveryProviderError
+        order = self._order(request, order_id)
+        ids = request.data.get('items')
+        if ids is not None:
+            if not isinstance(ids, list) or not ids:
+                return Response({"error": "Choose the items to cancel."}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                ids = [int(i) for i in ids]
+            except (TypeError, ValueError):
+                return Response({"error": "Choose the items to cancel."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            lines = cancel_for_customer(order, request.user, ids, request.data.get('reason', ''),
+                                        request.data.get('note', ''))
+        except CancelError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except DeliveryProviderError:
+            return Response({"error": "The courier has already collected this parcel, so it can't be cancelled. "
+                                      "You can return it once it arrives."},
+                            status=status.HTTP_409_CONFLICT)
+        order.refresh_from_db()
+        return Response({"status": order.status, "cancelled": [l.id for l in lines]})

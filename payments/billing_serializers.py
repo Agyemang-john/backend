@@ -23,7 +23,7 @@ class BillingPlanSerializer(serializers.ModelSerializer):
             'billing_cycle', 'billing_cycle_display',
             'price', 'price_formatted',
             'max_products', 'max_images_per_product', 'max_images_per_variant', 'max_categories',
-            'can_feature_products', 'can_use_analytics', 'can_offer_discounts',
+            'can_feature_products', 'can_use_analytics', 'can_offer_discounts', 'can_take_deposits',
             'can_access_bulk_upload', 'can_use_storefront_customization',
             'priority_support', 'is_featured_vendor',
             'can_bulk_edit', 'can_use_stock_forecast', 'listing_assistant_monthly_limit',

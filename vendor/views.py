@@ -236,7 +236,7 @@ class SalesSummaryView(APIView):
             'avg_order_value': active_ops.aggregate(
                 avg=Avg(F('amount') / F('order__id'), output_field=models.FloatField())
             )['avg'] or 0,
-            'cancellation_rate': (ops.filter(status='canceled').count() / ops.count() * 100) if ops.count() > 0 else 0,
+            'cancellation_rate': (ops.filter(status='canceled').exclude(canceled_by='customer').count() / ops.count() * 100) if ops.count() > 0 else 0,
             'refund_rate': refund_rate,
             'on_time_delivery_rate': on_time_delivery_rate,
             'avg_rating': ProductReview.objects.filter(product__vendor=vendor).aggregate(Avg('rating'))['rating__avg'] or 0,
@@ -1650,9 +1650,11 @@ class ShipmentAPIView(APIView):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        vendor_items = list(order.order_products.filter(product__vendor=vendor))
+        # Cancelled lines (by the customer or the store) are never shipped.
+        vendor_items = list(order.order_products.filter(product__vendor=vendor).exclude(status='canceled'))
         if not vendor_items:
-            return Response({"error": "No items for your store in this order."}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": "There's nothing left to ship from your store in this order "
+                                      "(it was cancelled)."}, status=status.HTTP_400_BAD_REQUEST)
 
         # The configured delivery provider (order/delivery/) books the delivery
         # and supplies tracking. Carrier and tracking number typed by the seller

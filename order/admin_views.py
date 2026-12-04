@@ -269,9 +269,9 @@ class AdminShipmentView(APIView):
             return Response({'error': 'vendor_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         vendor = get_object_or_404(Vendor, id=vendor_id)
-        vendor_items = list(order.order_products.filter(product__vendor=vendor))
+        vendor_items = list(order.order_products.filter(product__vendor=vendor).exclude(status='canceled'))
         if not vendor_items:
-            return Response({'error': 'No items for this vendor in this order.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': 'Nothing left to ship for this vendor (cancelled).'}, status=status.HTTP_400_BAD_REQUEST)
 
         is_international = request.data.get('is_international', False)
         try:

@@ -138,6 +138,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'p_images', 'variants',
             'fulfilment_type', 'sourcing_min_days', 'sourcing_max_days', 'sourced_from',
             'gtin', 'variation_axes', 'unit_cost', 'info_sections',
+            'payment_option', 'deposit_percent',
         ]
         # review_note is written by Negromart reviewers (e.g. why it was rejected).
         # variation_axes is read from the raw request (JSON in multipart) in validate().
@@ -218,6 +219,23 @@ class ProductSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'sourcing_max_days': error})
         if kind == product_sourcing.IN_STOCK:
             attrs.update(sourcing_min_days=0, sourcing_max_days=0, sourced_from=None)
+
+        # How shoppers pay (order/payment_split.py): pay in full or pay on
+        # delivery for everyone; a deposit only on plans with can_take_deposits.
+        if 'payment_option' in attrs or 'deposit_percent' in attrs:
+            option = current('payment_option', Product.PAY_FULL)
+            percent = int(current('deposit_percent', 0) or 0)
+            if option == Product.PAY_DEPOSIT:
+                from order.payment_split import store_takes_deposits
+                vendor = getattr(self.context['request'].user, 'current_vendor', None)
+                if not store_takes_deposits(vendor):
+                    raise serializers.ValidationError({'payment_option': (
+                        "Deposits (part payment now, the rest on delivery) are part of paid plans. "
+                        "Upgrade, or choose pay in full or pay on delivery.")})
+                if percent not in Product.DEPOSIT_PERCENTS:
+                    raise serializers.ValidationError({'deposit_percent': "Choose a deposit of 30%, 50% or 70%."})
+            else:
+                attrs['deposit_percent'] = 0
 
         # Product information sections the seller named (product/info_sections.py).
         # Not sent = keep what is saved; the old free-text field then still works.

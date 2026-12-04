@@ -119,6 +119,11 @@ class SubscriptionPlan(models.Model):
         default=False,
         help_text="Can vendor upload products in bulk via CSV/spreadsheet?"
     )
+    can_take_deposits = models.BooleanField(
+        default=False,
+        help_text="Per product: ask for 30/50/70% online and the rest on delivery "
+                  "(without it: pay in full, or pay on delivery)."
+    )
     can_use_storefront_customization = models.BooleanField(
         default=False,
         help_text="Access to custom storefront themes and branding."

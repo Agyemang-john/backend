@@ -75,6 +75,9 @@ class OrderProductSerializer(serializers.ModelSerializer):
             'delivery_status',
             'selected_delivery_option',
             'sourcing',
+            'canceled_by',      # 'customer' → shopper cancelled before it shipped (order/cancellation.py)
+            'refund_reason',
+            'prepaid_amount',   # part payments: paid online for this line
         ]
 
     def get_delivery_date_range(self, obj):
@@ -221,6 +224,7 @@ class OrderSerializer(ShipByMixin, serializers.ModelSerializer):
             'status',
             'total',
             'payment_method',
+            'amount_paid', 'balance_due',   # part payments (order/payment_split.py)
             'date_created',
             'order_products',
             'vendor_delivery_date_range',

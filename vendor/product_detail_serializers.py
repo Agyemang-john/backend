@@ -221,7 +221,8 @@ class ProductDetailAnalyticsSerializer(serializers.ModelSerializer):
         total = self._ops(obj).count()
         if not total:
             return 0
-        canceled = self._ops(obj).filter(status='canceled').count()
+        # Shoppers cancelling their own items isn't the store's fault.
+        canceled = self._ops(obj).filter(status='canceled').exclude(canceled_by='customer').count()
         return round(canceled / total * 100, 1)
 
     def get_refund_rate(self, obj):

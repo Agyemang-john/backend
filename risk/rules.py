@@ -58,7 +58,7 @@ def _unverified(order, user):
 
 
 def _cod_refusals(order, user):
-    if order.payment_method != 'cash_on_delivery':
+    if order.payment_method not in ('cash_on_delivery', 'part_payment'):
         return 0, ''
     n = refused_cod_count(user)
     if n >= 2:
@@ -102,7 +102,8 @@ def refused_cod_count(user, days=180):
     """Pay-on-delivery orders that were cancelled (refused at the door or abandoned) recently."""
     from order.models import Order
     since = timezone.now() - timedelta(days=days)
-    return Order.objects.filter(user=user, payment_method='cash_on_delivery', status='canceled',
+    # Part payments (deposit online, rest on delivery) count too: the rest is still cash at the door.
+    return Order.objects.filter(user=user, payment_method__in=Order.PAY_AT_DOOR, status='canceled',
                                 date_created__gte=since).count()
 
 

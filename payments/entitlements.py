@@ -187,6 +187,7 @@ def plan_summary(vendor):
         'tier': plan.tier if plan else 'free',
         'can_export_reports': bool(plan and plan.can_export_reports),
         'can_offer_discounts': bool(plan and plan.can_offer_discounts),
+        'can_take_deposits': bool(plan and plan.can_take_deposits),
         'can_use_messaging': can_use_messaging(vendor),
         'messaging_min_tier': MESSAGING_MIN_TIER,
         'max_team_members': team_member_limit(vendor),

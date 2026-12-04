@@ -1,3 +1,4 @@
+from decimal import Decimal
 from django.contrib import admin
 from django.utils.html import format_html
 from django.urls import reverse
@@ -448,7 +449,7 @@ class OrderAdmin(admin.ModelAdmin):
     )
 
     actions = (
-        'mark_processing', 'mark_shipped', 'mark_delivered', 'mark_canceled',
+        'mark_processing', 'mark_shipped', 'mark_delivered', 'mark_canceled', 'refused_at_door',
         'broadcast_tracking_update',
     )
 
@@ -549,6 +550,20 @@ class OrderAdmin(admin.ModelAdmin):
     def mark_canceled(self, request, queryset):
         self._set_status(request, queryset, 'canceled')
     mark_canceled.short_description = 'Set status → Canceled'
+
+    def refused_at_door(self, request, queryset):
+        from order.payment_split import refuse_at_door
+        done, refunded, skipped = 0, Decimal('0'), 0
+        for order in queryset:
+            if order.payment_method not in Order.PAY_AT_DOOR:
+                skipped += 1
+                continue
+            refunded += refuse_at_door(order)
+            done += 1
+        self.message_user(request, f'{done} order(s) recorded as refused at the door; GHS {refunded:,.2f} queued in '
+                                   f'Refunds (deposits less delivery).' + (f' {skipped} paid-online order(s) skipped.'
+                                                                           if skipped else ''))
+    refused_at_door.short_description = 'Refused at the door (pay on delivery / part paid)'
 
     def broadcast_tracking_update(self, request, queryset):
         count = 0

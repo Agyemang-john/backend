@@ -281,7 +281,16 @@ class OrderProductSerializer(serializers.ModelSerializer):
             'returns',
             'review',
             'sourcing',
+            'can_cancel',
+            'canceled_by',
         ]
+
+    can_cancel = serializers.SerializerMethodField()
+
+    def get_can_cancel(self, obj):
+        # Cancel until the store ships it (order/cancellation.py).
+        from order.cancellation import can_cancel
+        return can_cancel(obj)
 
     def get_review(self, obj):
         """
@@ -360,6 +369,8 @@ class OrderSerializer(serializers.ModelSerializer):
             'address',
             'payment_method',
             'total',
+            'amount_paid',      # part payments: paid online …
+            'balance_due',      # … and still to pay on delivery
             'status',
             'ip',
             'adminnote',
@@ -369,7 +380,14 @@ class OrderSerializer(serializers.ModelSerializer):
             'order_products',
             'overall_delivery_range',
             'overall_delivery_status',
+            'can_cancel',
         ]
+
+    can_cancel = serializers.SerializerMethodField()
+
+    def get_can_cancel(self, obj):
+        from order.cancellation import can_cancel
+        return any(can_cancel(line) for line in obj.order_products.all())
 
     def get_overall_delivery_range(self, obj):
         try:

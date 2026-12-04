@@ -60,10 +60,14 @@ def cancel_as_fraud(risk, staff_user, note=''):
             continue   # already with a courier: handle manually
         line.status = 'canceled'
         line.refund_reason = 'Cancelled after a security review'
-        line.save(update_fields=['status', 'refund_reason'])
+        line.canceled_by = 'admin'
+        line.canceled_at = timezone.now()
+        line.save(update_fields=['status', 'refund_reason', 'canceled_by', 'canceled_at'])
         _restock(line)
-        if order.payment_method != 'cash_on_delivery':
-            Refund.objects.create(order_product=line, amount=float(line.paid_amount), reason=line.refund_reason)
+        from order.payment_split import refund_for
+        amount = refund_for(line)
+        if amount > 0:
+            Refund.objects.create(order_product=line, amount=float(amount), reason=line.refund_reason)
     order.status = 'canceled'
     order.save(update_fields=['status'])
     risk.status, risk.reviewed_by, risk.reviewed_at, risk.note = OrderRisk.CANCELLED, staff_user, timezone.now(), note[:255]

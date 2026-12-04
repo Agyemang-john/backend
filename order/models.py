@@ -265,8 +265,12 @@ class Order(models.Model):
         ('paypal', 'PayPal'),
         ('paystack', 'Paystack'),
         ('bank_transfer', 'Bank Transfer'),
+        # Part online now (deposits / pay-in-full items), the rest in cash on delivery (order/payment_split.py).
+        ('part_payment', 'Part paid, rest on delivery'),
     )
-    
+    # Methods where cash is collected at the door (rider collects `balance_due`).
+    PAY_AT_DOOR = ('cash_on_delivery', 'part_payment')
+
     STATUS_CHOICES = (
         ('pending', 'Pending'),
         ('processing', 'Processing'),
@@ -286,6 +290,10 @@ class Order(models.Model):
     # Coupon used on this order; `total` is already after the discount.
     coupon = models.ForeignKey(Coupon, on_delete=models.SET_NULL, null=True, blank=True, related_name='orders')
     discount_total = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # Part payments: what was paid online and what is collected on delivery
+    # (total = amount_paid + balance_due). Not used by other methods.
+    amount_paid = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    balance_due = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending")
     ip = models.CharField(blank=True, max_length=20)
     adminnote = models.CharField(blank=True, max_length=100)
@@ -481,6 +489,14 @@ class OrderProduct(models.Model):
     shipped_date = models.DateTimeField(null=True, blank=True)
     delivered_date = models.DateTimeField(null=True, blank=True)
     refund_reason = models.CharField(max_length=200, null=True, blank=True)
+    # Who cancelled the line. Customer cancellations don't count against the
+    # store's cancellation rate (order/cancellation.py).
+    CANCELED_BY_CHOICES = [('', '—'), ('customer', 'Customer'), ('seller', 'Seller'), ('admin', 'Negromart')]
+    canceled_by = models.CharField(max_length=10, choices=CANCELED_BY_CHOICES, blank=True, default='')
+    canceled_at = models.DateTimeField(null=True, blank=True)
+    # Part-payment orders: the share of this line paid online (its deposit, or
+    # all of it for pay-in-full items). Refunds on cancel use it.
+    prepaid_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
     # Items imported or made after the order (product/sourcing.py). The window
     # is copied at order time so the promise stays fixed if the seller later
