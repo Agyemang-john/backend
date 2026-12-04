@@ -150,6 +150,49 @@ class Broadcast(models.Model):
         indexes = [models.Index(fields=['vendor', '-created_at'])]
 
 
+class CartOffer(models.Model):
+    """
+    A store's special discount for shoppers who have its products in their cart
+    (tools/cart_offers.py). Each shopper gets a personal coupon that applies by
+    itself at checkout; the store pays the discount.
+    """
+    QUEUED, SENDING, SENT, FAILED = 'queued', 'sending', 'sent', 'failed'
+    STATUS_CHOICES = [(QUEUED, 'Queued'), (SENDING, 'Sending'), (SENT, 'Sent'), (FAILED, 'Failed')]
+
+    vendor = models.ForeignKey('vendor.Vendor', on_delete=models.CASCADE, related_name='cart_offers')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
+    percent = models.PositiveSmallIntegerField()
+    valid_days = models.PositiveSmallIntegerField()
+    product_ids = models.JSONField(default=list, blank=True)    # empty = every product of the store
+    note = models.CharField(max_length=120, blank=True, default='')
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=QUEUED)
+    recipients = models.PositiveIntegerField(default=0)
+    emailed = models.PositiveIntegerField(default=0)
+    with_sms = models.BooleanField(default=False)
+    sms_reserved = models.PositiveIntegerField(default=0)      # SMS allowance taken when queued
+    sms_sent = models.PositiveIntegerField(default=0)
+    error = models.CharField(max_length=200, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['vendor', '-created_at'])]
+
+
+class CartOfferSend(models.Model):
+    """One shopper's personal coupon from a cart offer."""
+    offer = models.ForeignKey(CartOffer, on_delete=models.CASCADE, related_name='sends')
+    vendor = models.ForeignKey('vendor.Vendor', on_delete=models.CASCADE, related_name='+')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='+')
+    coupon = models.ForeignKey('product.Coupon', on_delete=models.SET_NULL, null=True, related_name='+')
+    product_ids = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['offer', 'user'], name='uniq_cart_offer_user')]
+        indexes = [models.Index(fields=['vendor', 'user', '-created_at'], name='cart_offer_send_cooldown_idx')]
+
+
 class SavedReply(models.Model):
     """A reply the store's team inserts into shopper chat with one tap (tools/chat_tools.py)."""
     vendor = models.ForeignKey('vendor.Vendor', on_delete=models.CASCADE, related_name='saved_replies')

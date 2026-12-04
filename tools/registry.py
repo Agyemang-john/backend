@@ -42,6 +42,8 @@ TOOLS = [
          'and run a sale every week, automatically.', '/tools/promotions', flag='can_use_promotions'),
     Tool('broadcasts', 'Messages to followers', 'Tell your followers and past buyers about new arrivals and sales, '
          'in the app and by email.', '/tools/broadcasts', allowance='broadcasts_monthly_limit'),
+    Tool('cart_offers', 'Cart offers', 'Give a special discount to shoppers who have your products in their '
+         'cart. It applies by itself at checkout.', '/tools/cart-offers', flag='can_offer_discounts'),
     Tool('labels', 'Labels & pick lists', 'Print shipping labels, packing slips and a pick list for many orders at '
          'once.', '/tools/labels', flag='can_print_labels'),
     Tool('chat_tools', 'Chat helpers', 'Saved replies, an away message for when you are closed, and how fast you '

@@ -3,7 +3,11 @@ Abandoned-cart reminders for signed-in shoppers.
 
 Every 15 minutes `sweep()` finds carts that went quiet:
   stage 1: idle FIRST_AFTER (1h) .. SECOND_AFTER   — in-app + email
-  stage 2: idle SECOND_AFTER (24h) .. GIVE_UP_AFTER (7d), only after stage 1 — email only
+  stage 2: idle SECOND_AFTER (24h) .. GIVE_UP_AFTER (7d), only after stage 1 — email + SMS
+SMS (stage 2 only, settings.CART_REMINDER_SMS): verified Ghana numbers of shoppers
+who haven't turned off cart reminders, sent between SMS_HOURS only. A reminder
+made at night is marked pending and texted in the morning, unless the shopper
+ordered or came back to the cart meanwhile (`send_pending_sms`).
 A cart's "version" is a fingerprint of its lines, so editing the cart restarts
 the cycle while an untouched cart never gets more than two messages. Shoppers
 who ordered since the cart went quiet, have nothing buyable left in it, or got
@@ -41,6 +45,9 @@ MIN_GAP = timedelta(hours=20)
 ATTRIBUTION_DAYS = 7
 CHUNK = 300
 MAX_ITEMS_IN_EMAIL = 4
+SMS_HOURS = (8, 20)                  # local time, start inclusive, end exclusive
+SMS_MAX_WAIT = timedelta(hours=18)   # a pending text older than this is dropped
+SMS_PER_SWEEP = 200
 
 
 def fingerprint(lines):
@@ -62,7 +69,7 @@ def sweep(now=None):
     from order.models import Cart
 
     now = now or timezone.now()
-    counts = {'carts': 0, 'stage1': 0, 'stage2': 0, 'emailed': 0, 'converted': attribute_orders(now)}
+    counts = {'carts': 0, 'stage1': 0, 'stage2': 0, 'emailed': 0, 'texted': 0, 'converted': attribute_orders(now)}
     carts = (Cart.objects.filter(user__isnull=False, updated_at__lte=now - FIRST_AFTER,
                                  updated_at__gt=now - GIVE_UP_AFTER)
              .order_by('updated_at').values_list('pk', 'user_id', 'updated_at'))
@@ -74,6 +81,7 @@ def sweep(now=None):
             chunk = []
     if chunk:
         _process(chunk, now, counts)
+    counts['texted'] = send_pending_sms(now)
     logger.info("cart reminder sweep: %s", counts)
     return counts
 
@@ -158,9 +166,9 @@ def _deliver(due, counts):
     from notification.utils import send_notification
 
     users = {u.pk: u for u in get_user_model().objects.filter(pk__in=[d[0] for d in due], is_active=True)
-             .only('pk', 'email', 'first_name', 'is_active')}
+             .only('pk', 'email', 'first_name', 'is_active', 'phone', 'phone_verified_at')}
     blocked = opted_out_user_ids(list(users), EmailOptOut.CART)
-    messages, sent_rows = [], []
+    messages, sent_rows, to_text = [], [], []
     for user_id, stage, fp, buyable in due:
         user = users.get(user_id)
         if user is None:
@@ -185,10 +193,79 @@ def _deliver(due, counts):
         if user.email and user_id not in blocked:
             messages.append(_email(user, stage, items, total))
             sent_rows.append(reminder.pk)
+        if stage == CartReminder.SECOND and user_id not in blocked and sms_number(user):
+            to_text.append(reminder.pk)
     sent = send_batch(messages)
     counts['emailed'] += sent
     if sent:
         CartReminder.objects.filter(pk__in=sent_rows).update(emailed=True)
+    if to_text:
+        CartReminder.objects.filter(pk__in=to_text).update(sms_status=CartReminder.SMS_PENDING)
+
+
+# ── SMS (24-hour reminder) ───────────────────────────────────────────────────
+
+def sms_number(user):
+    """Verified Ghana number in international form, or None. Off when CART_REMINDER_SMS is False."""
+    if not getattr(settings, 'CART_REMINDER_SMS', True) or not getattr(user, 'phone_verified_at', None):
+        return None
+    from tools.broadcasts import ghana_number
+    return ghana_number(getattr(user, 'phone', ''))
+
+
+def sms_text(user, title, more):
+    from tools.broadcasts import SMS_MAX_CHARS
+    site = site_url().replace('https://', '').replace('http://', '')
+    tail = f" Complete your order: {site}/cart Stop: {site}/dashboard/alerts"
+    head = f"Hi {(user.first_name or 'there')[:20]}, your "
+    extra = f" and {more} other item{'s' if more > 1 else ''}" if more else ''
+    verb = ' are' if more else ' is'
+    room = SMS_MAX_CHARS - len(head) - len(extra) - len(verb) - len(' still in your Negromart cart.') - len(tail)
+    name = title if len(title) <= min(room, 45) else title[:max(min(room, 45) - 3, 10)].rstrip() + '...'
+    return f"{head}{name}{extra}{verb} still in your Negromart cart.{tail}"
+
+
+def send_pending_sms(now=None):
+    """Text the 24-hour reminders waiting for daytime. Returns how many went out."""
+    from order.models import Cart, CartItem, Order
+    from userauths.tasks import _get_sms_client
+
+    now = now or timezone.now()
+    pending = CartReminder.objects.filter(sms_status=CartReminder.SMS_PENDING)
+    pending.filter(sent_at__lt=now - SMS_MAX_WAIT).update(sms_status=CartReminder.SMS_SKIPPED)
+    if not SMS_HOURS[0] <= timezone.localtime(now).hour < SMS_HOURS[1]:
+        return 0
+    texted = 0
+    for r in pending.select_related('user').order_by('sent_at')[:SMS_PER_SWEEP]:
+        user = r.user
+        cart = Cart.objects.filter(user_id=r.user_id).only('pk', 'updated_at').first()
+        number = sms_number(user) if user.is_active else None
+        lines = [l for l in CartItem.objects.filter(cart=cart, product__isnull=False)
+                 .select_related('product__vendor', 'variant')] if cart else []
+        buyable = [l for l in lines if _buyable(l)]
+        still_due = (number and buyable and cart.updated_at <= r.sent_at
+                     and not EmailOptOut.objects.filter(user_id=r.user_id, category=EmailOptOut.CART).exists()
+                     and not Order.objects.filter(user_id=r.user_id, is_ordered=True, date_created__gte=r.sent_at).exists())
+        # Claim it first so two sweeps never text the same reminder.
+        if not CartReminder.objects.filter(pk=r.pk, sms_status=CartReminder.SMS_PENDING).update(
+                sms_status=CartReminder.SMS_SENT if still_due else CartReminder.SMS_SKIPPED):
+            continue
+        if not still_due:
+            continue
+        try:
+            response = _get_sms_client().send_sms(sender=settings.ARKESEL_SENDER, recipients=[number],
+                                                  message=sms_text(user, buyable[0].product.title, len(buyable) - 1))
+            ok = (response or {}).get('status') == 'success'
+            if not ok:
+                logger.warning("cart reminder SMS %s rejected: %s", r.pk, response)
+        except Exception:  # noqa: BLE001 - SMS is best effort; email already went
+            logger.exception("cart reminder SMS %s failed", r.pk)
+            ok = False
+        if ok:
+            texted += 1
+        else:
+            CartReminder.objects.filter(pk=r.pk).update(sms_status=CartReminder.SMS_FAILED)
+    return texted
 
 
 def _email(user, stage, items, total):

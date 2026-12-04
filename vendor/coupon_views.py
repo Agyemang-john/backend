@@ -207,7 +207,7 @@ class SellerCouponSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'products': "Choose only your own products."})
 
         if not instance:
-            open_coupons = Coupon.objects.filter(vendor=vendor, active=True, valid_to__gte=now)
+            open_coupons = Coupon.objects.filter(vendor=vendor, active=True, valid_to__gte=now, only_for__isnull=True)
             if open_coupons.count() >= MAX_OPEN_COUPONS:
                 raise serializers.ValidationError(
                     f"You can have up to {MAX_OPEN_COUPONS} running or scheduled coupons at a time."
@@ -228,7 +228,8 @@ class CouponAccess:
 
     def get_queryset(self, request):
         return (
-            Coupon.objects.filter(vendor=_vendor(request))
+            # Personal coupons (cart offers, win-back: tools/) are listed on their own pages.
+            Coupon.objects.filter(vendor=_vendor(request), only_for__isnull=True)
             .annotate(
                 n_orders=Count('redemptions'), sum_discount=Sum('redemptions__amount'),
                 # Subquery, not a second join: a join would multiply the sum above.

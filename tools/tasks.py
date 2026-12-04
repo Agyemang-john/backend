@@ -75,6 +75,14 @@ def purge_webhook_deliveries():
 
 @shared_task(soft_time_limit=120, time_limit=180)
 def requeue_stuck_broadcasts():
-    """Every few minutes: send store messages left queued, close ones that stopped half-way."""
+    """Every few minutes: send store messages and cart offers left queued, close ones that stopped half-way."""
+    from tools import cart_offers
     from tools.broadcasts import requeue_stuck
-    return requeue_stuck()
+    return {'broadcasts': requeue_stuck(), 'cart_offers': cart_offers.requeue_stuck()}
+
+
+@shared_task(soft_time_limit=3000, time_limit=3300)
+def send_cart_offer(offer_id):
+    """Send one store's discount to shoppers with its products in their cart (tools/cart_offers.py)."""
+    from tools.cart_offers import deliver
+    return deliver(offer_id)

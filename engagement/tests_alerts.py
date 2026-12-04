@@ -225,6 +225,6 @@ class WishlistAndApiTests(AlertTestCase):
 
     def test_email_preferences(self):
         res = self.client.put('/api/v1/engagement/email-preferences/', {'alerts': False}, format='json')
-        self.assertEqual(res.data, {'alerts': False, 'cart': True})
+        self.assertEqual(res.data, {'alerts': False, 'cart': True, 'store_offers': True})
         res = self.client.put('/api/v1/engagement/email-preferences/', {'alerts': True}, format='json')
         self.assertEqual(res.data['alerts'], True)

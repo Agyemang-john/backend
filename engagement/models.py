@@ -110,6 +110,11 @@ class CartReminder(models.Model):
     item_count = models.PositiveIntegerField(default=0)
     cart_value = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     emailed = models.BooleanField(default=False)
+    # The 24-hour reminder also goes by SMS, in daytime only (so it may wait a few hours).
+    SMS_NONE, SMS_PENDING, SMS_SENT, SMS_FAILED, SMS_SKIPPED = '', 'pending', 'sent', 'failed', 'skipped'
+    SMS_CHOICES = [(SMS_NONE, 'No SMS'), (SMS_PENDING, 'Waiting for daytime'), (SMS_SENT, 'Sent'),
+                   (SMS_FAILED, 'Failed'), (SMS_SKIPPED, 'Not needed any more')]
+    sms_status = models.CharField(max_length=8, choices=SMS_CHOICES, default=SMS_NONE, blank=True)
     sent_at = models.DateTimeField(auto_now_add=True, db_index=True)
     order = models.ForeignKey('order.Order', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     converted_at = models.DateTimeField(null=True, blank=True)
@@ -118,7 +123,10 @@ class CartReminder(models.Model):
         constraints = [
             models.UniqueConstraint(fields=['user', 'fingerprint', 'stage'], name='uniq_cart_reminder_stage'),
         ]
-        indexes = [models.Index(fields=['user', '-sent_at'], name='cart_reminder_user_idx')]
+        indexes = [
+            models.Index(fields=['user', '-sent_at'], name='cart_reminder_user_idx'),
+            models.Index(fields=['sent_at'], name='cart_reminder_sms_due_idx', condition=models.Q(sms_status='pending')),
+        ]
 
     def __str__(self):
         return f"Cart reminder {self.stage} to user {self.user_id}"

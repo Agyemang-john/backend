@@ -120,6 +120,93 @@ class CartReminderTests(TestCase):
         self.idle(timedelta(minutes=5))
         self.assertEqual(sweep()['carts'], 0)
 
+    # ── SMS with the 24-hour reminder ──
+
+    def sms_client(self):
+        client = mock.MagicMock()
+        client.send_sms.return_value = {'status': 'success'}
+        p = mock.patch('userauths.tasks._get_sms_client', return_value=client)
+        p.start()
+        self.addCleanup(p.stop)
+        return client
+
+    def at(self, hour):
+        """A sweep time today at this local hour."""
+        return timezone.localtime().replace(hour=hour, minute=0, second=0, microsecond=0)
+
+    def verify(self, phone='0244123456'):
+        User.objects.filter(pk=self.shopper.pk).update(phone=phone, phone_verified_at=timezone.now())
+
+    def second_due(self, now):
+        Cart.objects.filter(pk=self.cart.pk).update(updated_at=now - timedelta(hours=25))
+
+    def test_day_old_cart_gets_email_and_sms(self):
+        client = self.sms_client()
+        self.verify()
+        now = self.at(10)
+        self.second_due(now)
+        counts = sweep(now)
+        self.assertEqual((counts['stage2'], counts['emailed'], counts['texted']), (1, 1, 1))
+        kwargs = client.send_sms.call_args.kwargs
+        self.assertEqual(kwargs['recipients'], ['233244123456'])
+        self.assertIn('Cart Lamp is still in your Negromart cart', kwargs['message'])
+        self.assertIn('/cart', kwargs['message'])
+        self.assertIn('Stop:', kwargs['message'])
+        self.assertEqual(CartReminder.objects.get().sms_status, CartReminder.SMS_SENT)
+        self.assertEqual(sweep(now)['texted'], 0, 'once')
+
+    def test_first_reminder_has_no_sms(self):
+        client = self.sms_client()
+        self.verify()
+        now = self.at(10)
+        Cart.objects.filter(pk=self.cart.pk).update(updated_at=now - timedelta(hours=2))
+        self.assertEqual(sweep(now)['stage1'], 1)
+        client.send_sms.assert_not_called()
+        self.assertEqual(CartReminder.objects.get().sms_status, CartReminder.SMS_NONE)
+
+    def test_night_reminder_is_texted_in_the_morning_unless_they_came_back(self):
+        client = self.sms_client()
+        self.verify()
+        night = self.at(2)
+        self.second_due(night)
+        CartReminder.objects.all().delete()
+        with mock.patch('django.utils.timezone.now', return_value=night):
+            self.assertEqual(sweep(night)['texted'], 0)
+        self.assertEqual(CartReminder.objects.get().sms_status, CartReminder.SMS_PENDING)
+        self.assertEqual(sweep(self.at(9))['texted'], 1)
+
+        # Next cart: they ordered before morning, so no text.
+        CartReminder.objects.update(sms_status=CartReminder.SMS_PENDING)
+        Order.objects.create(user=self.shopper, total=Decimal('120'), is_ordered=True)
+        Order.objects.update(date_created=self.at(8))
+        CartReminder.objects.update(sent_at=night)
+        self.assertEqual(sweep(self.at(9))['texted'], 0)
+        self.assertEqual(CartReminder.objects.get().sms_status, CartReminder.SMS_SKIPPED)
+        self.assertEqual(client.send_sms.call_count, 1)
+
+    def test_no_sms_without_verified_ghana_number_or_after_opt_out(self):
+        client = self.sms_client()
+        self.verify('+44 7700 900123')
+        now = self.at(10)
+        self.second_due(now)
+        sweep(now)
+        client.send_sms.assert_not_called()
+
+        CartReminder.objects.all().delete()
+        self.verify()
+        EmailOptOut.objects.create(user=self.shopper, category=EmailOptOut.CART)
+        sweep(now)
+        client.send_sms.assert_not_called()
+
+    def test_failed_sms_is_recorded(self):
+        client = self.sms_client()
+        client.send_sms.return_value = {'status': 'error', 'message': 'Insufficient balance'}
+        self.verify()
+        now = self.at(10)
+        self.second_due(now)
+        self.assertEqual(sweep(now)['texted'], 0)
+        self.assertEqual(CartReminder.objects.get().sms_status, CartReminder.SMS_FAILED)
+
     def test_order_after_reminder_is_attributed(self):
         self.idle(timedelta(hours=2))
         sweep()

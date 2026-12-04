@@ -11,6 +11,7 @@ urlpatterns = [
     path('stock/', views.StockForecastView.as_view(), name='tools-stock'),
     path('demand/', views.DemandView.as_view(), name='tools-demand'),
     path('broadcasts/', views.BroadcastsView.as_view(), name='tools-broadcasts'),
+    path('cart-offers/', views.CartOffersView.as_view(), name='tools-cart-offers'),
     path('store/', views.StoreToolView.as_view(), name='tools-store'),
     path('api-setup/', views.ApiSetupView.as_view(), name='tools-api-setup'),
     path('api-setup/keys/<int:pk>/', views.ApiKeyView.as_view(), name='tools-api-key'),

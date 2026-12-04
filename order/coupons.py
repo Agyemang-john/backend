@@ -341,7 +341,8 @@ def _live_clippable():
         return rows
     now = timezone.now()
     rows = []
-    qs = (Coupon.objects.filter(clippable=True, active=True, valid_from__lte=now, valid_to__gte=now)
+    # Personal coupons (only_for) are clipped for their shopper already: never a public badge.
+    qs = (Coupon.objects.filter(clippable=True, active=True, valid_from__lte=now, valid_to__gte=now, only_for__isnull=True)
           .select_related('vendor').prefetch_related('applicable_products', 'applicable_categories'))
     for c in qs:
         if c.max_uses is not None and c.used_count >= c.max_uses:

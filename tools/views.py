@@ -16,7 +16,7 @@ from rest_framework.views import APIView
 from product.models import Product
 from vendor.access import ANY_MEMBER, Capability, get_current_vendor, require_capability
 
-from . import (broadcasts, bulk_edit, chat_tools, demand, forecast, labels, listing_doctor, pricing, profit,
+from . import (broadcasts, bulk_edit, cart_offers, chat_tools, demand, forecast, labels, listing_doctor, pricing, profit,
                promotions, registry, seller_api, storefront, webhooks)
 from .access import tool_permissions
 from .models import (ApiKey, AwaySetting, Broadcast, PriceChange, PromotionRule, RepricerRule, SavedReply,
@@ -149,6 +149,28 @@ class BroadcastsView(APIView):
         except broadcasts.BroadcastError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response({'id': b.pk, 'status': b.status}, status=status.HTTP_201_CREATED)
+
+
+class CartOffersView(APIView):
+    """Shoppers with the store's products in their cart, and the special discounts sent to them."""
+    permission_classes = tool_permissions('cart_offers', Capability.MANAGE_CATALOG, read=ANY_MEMBER)
+
+    def get(self, request):
+        vendor = get_current_vendor(request.user)
+        raw = request.query_params.get('products') or ''
+        ids = [int(i) for i in raw.split(',') if i.strip().isdigit()][:200]
+        return Response({**cart_offers.summary(vendor, ids), 'results': cart_offers.history(vendor)})
+
+    def post(self, request):
+        vendor = get_current_vendor(request.user)
+        d = request.data
+        try:
+            offer = cart_offers.create(vendor, request.user, d.get('percent'), d.get('valid_days'),
+                                       d.get('product_ids') or [], with_sms=bool(d.get('with_sms')),
+                                       note=d.get('note') or '')
+        except cart_offers.CartOfferError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'id': offer.pk, 'status': offer.status}, status=status.HTTP_201_CREATED)
 
 
 # ── Labels & pick lists ──────────────────────────────────────────────────────
