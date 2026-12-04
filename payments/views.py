@@ -77,12 +77,17 @@ class PlaceOrderCODAPIView(APIView):
             return Response({"status": "failed", "code": "cod_unavailable", "message": why},
                             status=status.HTTP_403_FORBIDDEN)
 
+        # The checkout steps, checked again here (order/checkout_checks.py).
+        from order.checkout_checks import address_problem, delivery_problem
         address = Address.objects.filter(user=user, status=True).first()
-        if not address:
-            return Response(
-                {"status": "failed", "message": "No active address found. Please add a delivery address."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        problem = address_problem(address)
+        if problem:
+            return Response({"status": "failed", "code": "address_incomplete", "message": problem},
+                            status=status.HTTP_400_BAD_REQUEST)
+        problem = delivery_problem(cart.cart_items.select_related("product"))
+        if problem:
+            return Response({"status": "failed", "code": "delivery_missing", "message": problem},
+                            status=status.HTTP_400_BAD_REQUEST)
 
         try:
             with transaction.atomic():

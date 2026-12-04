@@ -16,11 +16,12 @@ from rest_framework.test import APIClient
 
 from address.models import Address
 from ecommerce.celery import app as celery_app
-from order.models import Cart, CartItem, OrderProduct
+from order.models import Cart, CartItem, Order, OrderProduct
 from order.pricing import line_pricing
 from payments.models import SubscriptionPlan, VendorSubscription
 from product.admin import FlashSaleAdminForm
-from product.models import Brand, Category, FlashSale, Main_Category, Product, Sub_Category, Variants
+from product.models import (Brand, Category, DeliveryOption, FlashSale, Main_Category, Product,
+                            ProductDeliveryOption, Sub_Category, Variants)
 from userauths.models import User
 from userauths.tokens import CustomVendorRefreshToken
 from vendor.models import Vendor
@@ -70,6 +71,9 @@ class FlashSaleTestCase(TestCase):
         self.blue = Variants.objects.create(product=self.product, title='Blue', price=Decimal('130.00'), quantity=20)
         self.customer = make_user(2)
         self.now = timezone.now()
+        # Checkout refuses items without a delivery option (order/checkout_checks.py).
+        self.courier = DeliveryOption.objects.create(name='Standard', description='x', min_days=1, max_days=3, cost=0)
+        ProductDeliveryOption.objects.create(product=self.product, delivery_option=self.courier, default=True)
 
     def sale(self, **kw):
         defaults = dict(product=self.product, sale_price=Decimal('80.00'), original_price=Decimal('100.00'),
@@ -124,14 +128,14 @@ class OrderTests(FlashSaleTestCase):
     def setUp(self):
         super().setUp()
         Address.objects.create(user=self.customer, full_name='Ama', region='Greater Accra', town='Accra',
-                               address='1 Test St', status=True)
+                               address='1 Test St', mobile='+233550001111', status=True)
         self.client = APIClient()
         self.client.force_authenticate(self.customer)
 
     def test_cod_order_records_flash_price_and_counts_units(self):
         sale = self.sale(max_quantity=3)
         cart = Cart.objects.create(user=self.customer)
-        CartItem.objects.create(cart=cart, product=self.product, quantity=4)
+        CartItem.objects.create(cart=cart, product=self.product, delivery_option=self.courier, quantity=4)
 
         res = self.client.post('/api/v1/payments/place-order-cod/')
         self.assertEqual(res.status_code, 201, res.content)
@@ -147,7 +151,7 @@ class OrderTests(FlashSaleTestCase):
         # A deleted brand is SET_NULL on its products; that used to fail checkout
         Product.objects.filter(pk=self.product.pk).update(brand=None)
         cart = Cart.objects.create(user=self.customer)
-        CartItem.objects.create(cart=cart, product=self.product, quantity=2)
+        CartItem.objects.create(cart=cart, product=self.product, delivery_option=self.courier, quantity=2)
         res = self.client.post('/api/v1/payments/place-order-cod/')
         self.assertEqual(res.status_code, 201, res.content)
         self.product.refresh_from_db()
@@ -155,7 +159,7 @@ class OrderTests(FlashSaleTestCase):
 
     def test_checkout_refuses_more_than_stock(self):
         cart = Cart.objects.create(user=self.customer)
-        CartItem.objects.create(cart=cart, product=self.product, variant=self.red, quantity=21)
+        CartItem.objects.create(cart=cart, product=self.product, variant=self.red, delivery_option=self.courier, quantity=21)
         res = self.client.post('/api/v1/payments/place-order-cod/')
         self.assertEqual(res.status_code, 500)
         self.red.refresh_from_db()
@@ -264,3 +268,42 @@ class SellerFlashSaleTests(FlashSaleTestCase):
     def test_plan_without_discounts_is_refused(self):
         SubscriptionPlan.objects.filter(pk=self.plan.pk).update(can_offer_discounts=False)
         self.assertEqual(self.api.get('/api/v1/vendor/flash-sales/').status_code, 403)
+
+
+class CheckoutStepChecksTests(FlashSaleTestCase):
+    """Pay on delivery refuses orders whose checkout steps aren't finished (order/checkout_checks.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.address = Address.objects.create(user=self.customer, full_name='Ama', region='Greater Accra', town='Accra',
+                                              address='1 Test St', mobile='+233550001111', status=True)
+        self.client = APIClient()
+        self.client.force_authenticate(self.customer)
+        self.cart = Cart.objects.create(user=self.customer)
+
+    def post(self):
+        return self.client.post('/api/v1/payments/place-order-cod/')
+
+    def test_refuses_address_without_phone(self):
+        Address.objects.filter(pk=self.address.pk).update(mobile='')
+        CartItem.objects.create(cart=self.cart, product=self.product, quantity=1, delivery_option=self.courier)
+        res = self.post()
+        self.assertEqual((res.status_code, res.data['code']), (400, 'address_incomplete'))
+        self.assertIn('phone number', res.data['message'])
+        self.assertFalse(Order.objects.exists())
+
+    def test_refuses_item_without_delivery_option(self):
+        CartItem.objects.create(cart=self.cart, product=self.product, quantity=1)
+        res = self.post()
+        self.assertEqual((res.status_code, res.data['code']), (400, 'delivery_missing'))
+        self.assertFalse(Order.objects.exists())
+
+    def test_refuses_option_the_product_no_longer_offers(self):
+        gone = DeliveryOption.objects.create(name='Old express', description='x', cost=0)
+        CartItem.objects.create(cart=self.cart, product=self.product, quantity=1, delivery_option=gone)
+        res = self.post()
+        self.assertEqual((res.status_code, res.data['code']), (400, 'delivery_missing'))
+
+    def test_places_order_when_every_step_is_done(self):
+        CartItem.objects.create(cart=self.cart, product=self.product, quantity=1, delivery_option=self.courier)
+        self.assertEqual(self.post().status_code, 201)

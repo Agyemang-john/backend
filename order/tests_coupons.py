@@ -20,7 +20,8 @@ from order.models import Cart, CartItem, Order, OrderProduct, Shipment
 from payments import ledger
 from payments.ledger_models import LedgerEntry
 from payments.models import SubscriptionPlan, VendorSubscription
-from product.models import Category, ClippedCoupon, Coupon, CouponRedemption, Main_Category, Product, Sub_Category
+from product.models import (Category, ClippedCoupon, Coupon, CouponRedemption, Main_Category, Product,
+                            ProductDeliveryOption, Sub_Category)
 from product.tests_flash_sales import FlashSaleTestCase, make_user
 from userauths.tokens import CustomVendorRefreshToken
 from vendor.models import Vendor
@@ -49,7 +50,8 @@ class CouponTestCase(FlashSaleTestCase):
             price=Decimal('50.00'), total_quantity=50, brand=self.brand,
         )
         Address.objects.create(user=self.customer, full_name='Ama', region='Greater Accra', town='Accra',
-                               address='1 Test St', status=True)
+                               address='1 Test St', mobile='+233550001111', status=True)
+        ProductDeliveryOption.objects.create(product=self.lamp, delivery_option=self.courier, default=True)
         self.api = APIClient()
         self.api.force_authenticate(self.customer)
 
@@ -62,9 +64,9 @@ class CouponTestCase(FlashSaleTestCase):
     def cart(self, kettles=2, lamps=1):
         cart, _ = Cart.objects.get_or_create(user=self.customer)
         if kettles:
-            CartItem.objects.create(cart=cart, product=self.product, quantity=kettles)
+            CartItem.objects.create(cart=cart, product=self.product, quantity=kettles, delivery_option=self.courier)
         if lamps:
-            CartItem.objects.create(cart=cart, product=self.lamp, quantity=lamps)
+            CartItem.objects.create(cart=cart, product=self.lamp, quantity=lamps, delivery_option=self.courier)
         return cart
 
 
