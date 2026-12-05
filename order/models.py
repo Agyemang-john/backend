@@ -294,6 +294,9 @@ class Order(models.Model):
     # (total = amount_paid + balance_due). Not used by other methods.
     amount_paid = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     balance_due = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # Pay-on-delivery / part-paid orders whose rest the shopper paid online
+    # before delivery (order/balance.py): riders then collect nothing.
+    balance_paid_at = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending")
     ip = models.CharField(blank=True, max_length=20)
     adminnote = models.CharField(blank=True, max_length=100)
@@ -590,6 +593,33 @@ class Refund(models.Model):
     amount = models.FloatField()
     reason = models.TextField()
     date = models.DateTimeField(auto_now_add=True)
+
+class BalancePayment(models.Model):
+    """
+    The shopper paying online what a pay-on-delivery / part-paid order still
+    owes (order/balance.py). The amount and reference are set by the server
+    when the payment starts; Paystack must confirm both before anything changes.
+    """
+    PENDING, PAID, FAILED, REFUNDED = 'pending', 'paid', 'failed', 'refunded'
+    STATUS_CHOICES = [(PENDING, 'Started'), (PAID, 'Paid'), (FAILED, 'Failed'),
+                      (REFUNDED, 'Paid, refunded (nothing was owed any more)')]
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='balance_payments')
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
+    reference = models.CharField(max_length=64, unique=True)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, help_text='What was owed when the payment started.')
+    paid_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=PENDING, db_index=True)
+    note = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ('-created_at',)
+
+    def __str__(self):
+        return f"{self.reference} ({self.get_status_display()})"
+
 
 from django.utils import timezone
 import uuid

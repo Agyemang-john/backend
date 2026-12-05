@@ -1,3 +1,4 @@
+from rest_framework.throttling import UserRateThrottle
 from product.sourcing import info as sourcing_info, window as sourcing_window
 from order.sourcing import cart_needs_ack
 from decimal import Decimal
@@ -813,6 +814,75 @@ class CancelSourcedItemView(APIView):
         return Response({"id": line.id, "status": line.status, "sourcing": line_info(line)})
 
 
+class BalancePaymentThrottle(UserRateThrottle):
+    rate = '20/hour'
+
+
+class OrderBalanceView(APIView):
+    """
+    GET  /api/v1/order/<order_id>/balance/  → what is left to pay and whether it can be paid online now
+    POST /api/v1/order/<order_id>/balance/  → start paying it: the server fixes the amount and the
+                                             Paystack reference (order/balance.py)
+    """
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [BalancePaymentThrottle]
+
+    def get_throttles(self):
+        return super().get_throttles() if self.request.method == 'POST' else []
+
+    def get(self, request, order_id):
+        from .balance import balance_left, why_not
+        order = get_object_or_404(Order, pk=order_id, user=request.user, is_ordered=True)
+        left = balance_left(order)
+        reason = why_not(order, left)
+        return Response({"balance": f"{left:.2f}", "amount_paid": f"{order.amount_paid:.2f}",
+                         "can_pay": not reason, "why_not": reason or None,
+                         "paid_at": order.balance_paid_at})
+
+    def post(self, request, order_id):
+        from .balance import BalanceError, pesewas, start_payment
+        order = get_object_or_404(Order, pk=order_id, user=request.user, is_ordered=True)
+        try:
+            bp = start_payment(order, request.user)
+        except BalanceError as exc:
+            return Response({"message": exc.message, "code": exc.code}, status=status.HTTP_409_CONFLICT)
+        return Response({"reference": bp.reference, "amount": f"{bp.amount:.2f}",
+                         "amount_pesewas": pesewas(bp.amount), "currency": "GHS",
+                         "email": order.address.email if order.address and getattr(order.address, 'email', '')
+                         else request.user.email})
+
+
+class OrderBalanceVerifyView(APIView):
+    """
+    POST /api/v1/order/<order_id>/balance/verify/ {reference}
+    Confirms the charge with Paystack and applies it (order/balance.py). Safe to repeat.
+    """
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [BalancePaymentThrottle]
+
+    def post(self, request, order_id):
+        from .balance import BalanceError, balance_left, confirm_payment, verify_with_paystack
+        from .models import BalancePayment
+        order = get_object_or_404(Order, pk=order_id, user=request.user, is_ordered=True)
+        reference = str(request.data.get('reference') or '').strip()
+        bp = BalancePayment.objects.filter(reference=reference, order=order, user=request.user).first()
+        if bp is None:
+            return Response({"message": "Payment not found."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            if bp.status == BalancePayment.PENDING:
+                bp = confirm_payment(reference, verify_with_paystack(reference))
+        except BalanceError as exc:
+            code = status.HTTP_502_BAD_GATEWAY if exc.code == 'gateway' else status.HTTP_400_BAD_REQUEST
+            return Response({"message": exc.message, "code": exc.code}, status=code)
+        if bp.status == BalancePayment.FAILED:
+            return Response({"message": "This payment didn't match what you owed. Contact support with reference "
+                                        f"{bp.reference} if you were charged.", "code": "mismatch"},
+                            status=status.HTTP_400_BAD_REQUEST)
+        order.refresh_from_db()
+        return Response({"status": bp.status, "paid": f"{bp.paid_amount:.2f}",
+                         "balance": f"{balance_left(order):.2f}", "paid_in_full": bool(order.balance_paid_at)})
+
+
 class CustomerCancelOrderView(APIView):
     """
     GET  /api/v1/order/<order_id>/cancel/  → reasons and which items can still be cancelled
@@ -827,7 +897,7 @@ class CustomerCancelOrderView(APIView):
 
     def get(self, request, order_id):
         from .cancellation import CUSTOMER_CANCEL_REASONS, why_not
-        from .payment_split import refund_for
+        from .payment_split import paid_online, refund_for
         order = self._order(request, order_id)
         lines = order.order_products.select_related('product', 'order').prefetch_related('shipments')
         items = []
@@ -838,7 +908,7 @@ class CustomerCancelOrderView(APIView):
                           "refund": f"{refund_for(line):.2f}"})
         return Response({
             "reasons": [{"code": k, "label": v} for k, v in CUSTOMER_CANCEL_REASONS.items()],
-            "prepaid": order.payment_method != 'cash_on_delivery',
+            "prepaid": paid_online(order) > 0,
             "part_payment": order.payment_method == 'part_payment',
             "items": items,
         })

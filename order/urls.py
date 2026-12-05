@@ -17,6 +17,8 @@ urlpatterns = [
     path('tracking/<int:order_id>/', views.OrderTrackingAPIView.as_view(), name='order-tracking'),
     path('<int:order_id>/items/<int:item_id>/cancel/', views.CancelSourcedItemView.as_view(), name='order-item-cancel'),
     path('<int:order_id>/cancel/', views.CustomerCancelOrderView.as_view(), name='order-cancel'),
+    path('<int:order_id>/balance/', views.OrderBalanceView.as_view(), name='order-balance'),
+    path('<int:order_id>/balance/verify/', views.OrderBalanceVerifyView.as_view(), name='order-balance-verify'),
 
     # ── Admin tracking management ──────────────────────────────────────────
     path('admin/dashboard/', admin_views.AdminTrackingDashboardView.as_view(), name='admin-tracking-dashboard'),

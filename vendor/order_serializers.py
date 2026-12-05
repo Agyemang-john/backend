@@ -116,7 +116,24 @@ class ShipByMixin(serializers.Serializer):
         return timezone.now() > ship_by_for(obj, vendor)
 
 
-class VendorOrderSerializer(ShipByMixin, serializers.ModelSerializer):
+class StorePaymentMixin(serializers.Serializer):
+    """For this store's items only: paid online, and cash still to collect on delivery (order/balance.py)."""
+    store_payment = serializers.SerializerMethodField()
+
+    def get_store_payment(self, obj):
+        from order.balance import store_summary
+        vendor = self.context.get('vendor')
+        if vendor is None:
+            return None
+        lines = [l for l in obj.order_products.all() if l.product_id and l.product and l.product.vendor_id == vendor.pk]
+        try:
+            return store_summary(obj, vendor, lines)
+        except Exception:
+            logger.exception("store_payment failed for order %s", obj.pk)
+            return None
+
+
+class VendorOrderSerializer(StorePaymentMixin, ShipByMixin, serializers.ModelSerializer):
     grand_total = serializers.SerializerMethodField()
     user_email = serializers.CharField(source='user.email', read_only=True, allow_null=True)
     vendor_delivery_date_range = serializers.SerializerMethodField()
@@ -140,6 +157,7 @@ class VendorOrderSerializer(ShipByMixin, serializers.ModelSerializer):
             'ship_by',
             'is_late',
             'imported',
+            'store_payment',
         ]
         read_only_fields = ['id', 'order_number', 'date_created', 'grand_total', 'status']
 
@@ -202,7 +220,7 @@ class VendorOrderSerializer(ShipByMixin, serializers.ModelSerializer):
             logger.error(f"Error getting vendor delivery status for Order {obj.order_number}: {str(e)}")
             return "Delivery status unavailable"
 
-class OrderSerializer(ShipByMixin, serializers.ModelSerializer):
+class OrderSerializer(StorePaymentMixin, ShipByMixin, serializers.ModelSerializer):
     order_products = serializers.SerializerMethodField()
     address = AddressSerializer()
     vendor_delivery_date_range = serializers.SerializerMethodField()
@@ -224,7 +242,7 @@ class OrderSerializer(ShipByMixin, serializers.ModelSerializer):
             'status',
             'total',
             'payment_method',
-            'amount_paid', 'balance_due',   # part payments (order/payment_split.py)
+            'store_payment',   # this store's items: paid online / to collect (order/balance.py)
             'date_created',
             'order_products',
             'vendor_delivery_date_range',

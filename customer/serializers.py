@@ -369,8 +369,11 @@ class OrderSerializer(serializers.ModelSerializer):
             'address',
             'payment_method',
             'total',
-            'amount_paid',      # part payments: paid online …
-            'balance_due',      # … and still to pay on delivery
+            'amount_paid',      # pay on delivery / part payments: paid online …
+            'balance_due',      # … and still to pay (live: order/balance.py)
+            'balance_paid_at',  # the rest was paid online before delivery
+            'can_pay_balance',
+            'pay_balance_reason',
             'status',
             'ip',
             'adminnote',
@@ -384,10 +387,32 @@ class OrderSerializer(serializers.ModelSerializer):
         ]
 
     can_cancel = serializers.SerializerMethodField()
+    balance_due = serializers.SerializerMethodField()
+    can_pay_balance = serializers.SerializerMethodField()
+    pay_balance_reason = serializers.SerializerMethodField()
 
     def get_can_cancel(self, obj):
         from order.cancellation import can_cancel
         return any(can_cancel(line) for line in obj.order_products.all())
+
+    def _balance(self, obj):
+        if not hasattr(obj, '_balance_info'):
+            from order.balance import balance_left, why_not
+            if obj.payment_method not in Order.PAY_AT_DOOR:
+                obj._balance_info = (Decimal('0'), 'This order is already paid.')
+            else:
+                left = balance_left(obj, list(obj.order_products.all()))
+                obj._balance_info = (left, why_not(obj, left))
+        return obj._balance_info
+
+    def get_balance_due(self, obj):
+        return f"{self._balance(obj)[0]:.2f}"
+
+    def get_can_pay_balance(self, obj):
+        return not self._balance(obj)[1]
+
+    def get_pay_balance_reason(self, obj):
+        return self._balance(obj)[1] or None
 
     def get_overall_delivery_range(self, obj):
         try:

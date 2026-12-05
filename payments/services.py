@@ -847,6 +847,16 @@ def _webhook_charge_success(data: dict) -> str:
     from . import subscription_lifecycle as lifecycle
 
     reference = data.get("reference")
+    # A shopper paying the rest of a pay-on-delivery order (order/balance.py):
+    # the signed event settles it even if their browser closed first.
+    from order.models import BalancePayment
+    if reference and BalancePayment.objects.filter(reference=reference).exists():
+        from order.balance import BalanceError, confirm_payment
+        try:
+            bp = confirm_payment(reference, data)
+        except BalanceError as exc:
+            return f"charge.success: balance {reference} not applied: {exc.message}"
+        return f"charge.success: balance {reference} {bp.status}"
     txn = PaymentTransaction.objects.filter(paystack_reference=reference).first()
     if not txn:
         return f"charge.success: unknown reference {reference}"

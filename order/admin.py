@@ -6,6 +6,7 @@ from django.utils import timezone
 from django.db.models import Count, Prefetch
 
 from order.models import (
+    BalancePayment,
     Cart, CartItem, Order, OrderProduct,
     DeliveryRate, CampusZone, Shipment, TrackingEvent,
 )
@@ -408,6 +409,18 @@ class OrderProductInline(admin.TabularInline):
 # Order admin
 # ─────────────────────────────────────────────────────────────────────────────
 
+class BalancePaymentInline(admin.TabularInline):
+    """The shopper paying the rest of a pay-on-delivery order online (order/balance.py)."""
+    model = BalancePayment
+    extra = 0
+    can_delete = False
+    fields = ('reference', 'amount', 'paid_amount', 'status', 'note', 'created_at', 'paid_at')
+    readonly_fields = fields
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
 @admin.register(Order)
 class OrderAdmin(admin.ModelAdmin):
     list_display  = (
@@ -423,7 +436,7 @@ class OrderAdmin(admin.ModelAdmin):
     readonly_fields = ('order_number', 'payment_id', 'date_created', 'date_updated', 'tracking_overview',
                        'coupon', 'discount_total')
 
-    inlines = (OrderProductInline, ShipmentInline)
+    inlines = (OrderProductInline, ShipmentInline, BalancePaymentInline)
     autocomplete_fields = ('user', 'vendors', 'address')
 
     def get_queryset(self, request):
@@ -688,3 +701,18 @@ class SharedCartAdmin(admin.ModelAdmin):
     @admin.display(description='Items')
     def item_count(self, obj):
         return len(obj.items or [])
+
+
+
+@admin.register(BalancePayment)
+class BalancePaymentAdmin(admin.ModelAdmin):
+    list_display = ('reference', 'order', 'amount', 'paid_amount', 'status', 'created_at', 'paid_at')
+    list_filter = ('status',)
+    search_fields = ('reference', 'order__order_number')
+    readonly_fields = [f.name for f in BalancePayment._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

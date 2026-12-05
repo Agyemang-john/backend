@@ -323,6 +323,11 @@ class VerifyPaymentAPIView(APIView):
             if PaymentTransaction.objects.filter(paystack_reference=reference).exists():
                 return Response({"status": "failed", "message": "This payment has already been used"},
                                 status=status.HTTP_409_CONFLICT)
+            # Nor is paying the rest of an earlier order (order/balance.py).
+            from order.models import BalancePayment
+            if BalancePayment.objects.filter(reference=reference).exists():
+                return Response({"status": "failed", "message": "This payment has already been used"},
+                                status=status.HTTP_409_CONFLICT)
 
             if existing is not None:
                 return Response(self._placed(existing, reference))

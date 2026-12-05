@@ -51,7 +51,8 @@ def eligibility(line, user, now=None):
 
     delivered = _delivered_at(line)
     if delivered is None:
-        if order.payment_method == 'cash_on_delivery':
+        # Nothing paid online yet (the rest may have been paid early: order/balance.py).
+        if order.payment_method == 'cash_on_delivery' and not order.amount_paid:
             return Eligibility(False, "Pay-on-delivery orders aren't charged until they arrive.")
         due = getattr(line, 'promised_by', None)
         if due:

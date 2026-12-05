@@ -136,19 +136,17 @@ def split_cart(cart, quote=None, user=None):
 def refund_for(line):
     """What goes back to the shopper if `line` is cancelled before it is handed over."""
     order = line.order
-    if order.payment_method == 'cash_on_delivery':
-        return Decimal('0')
-    if order.payment_method == 'part_payment':
+    if order.payment_method in ('cash_on_delivery', 'part_payment'):
+        # What was paid online for it: a deposit, or all of it once the shopper
+        # paid the rest online (order/balance.py). Plain cash on delivery: 0.
         return Decimal(line.prepaid_amount or 0)
     return Decimal(line.paid_amount)
 
 
 def paid_online(order):
     """Everything charged online for `order` (fees included), for 'refund the rest' sums."""
-    if order.payment_method == 'cash_on_delivery':
-        return Decimal('0')
-    if order.payment_method == 'part_payment':
-        return Decimal(order.amount_paid or 0)
+    if order.payment_method in ('cash_on_delivery', 'part_payment'):
+        return Decimal(order.amount_paid or 0)     # deposits + any balance paid online
     return Decimal(order.total or 0)
 
 
@@ -157,8 +155,10 @@ def cash_to_collect(order, lines, delivery_fee):
     if order.payment_method not in ('cash_on_delivery', 'part_payment'):
         return None
     # paid_amount is after the coupon: the shopper never owes the discounted part.
-    prepaid = (lambda l: Decimal('0')) if order.payment_method == 'cash_on_delivery' \
-        else (lambda l: Decimal(l.prepaid_amount or 0))
+    if order.balance_paid_at:                      # the shopper paid the rest online
+        return Decimal('0')
+    # What was paid online per line (deposits, or a part of the rest paid online).
+    prepaid = lambda l: Decimal(l.prepaid_amount or 0)
     owed = sum((Decimal(l.paid_amount) - prepaid(l) for l in lines if l.status != 'canceled'), Decimal('0'))
     return _money(owed + Decimal(delivery_fee or 0))
 
@@ -197,15 +197,17 @@ def refuse_at_door(order):
             _restock(line)
             by_store.setdefault(line.product.vendor if line.product else None, []).append(line)
 
-        if order.payment_method == 'part_payment':
-            for vendor, own in by_store.items():
-                paid = sum((Decimal(l.prepaid_amount or 0) for l in own), Decimal('0'))
-                fee = order.calculate_vendor_delivery_fee(vendor).total if vendor else Decimal('0')
-                back = max(Decimal('0'), _money(paid - Decimal(fee or 0)))
-                if back > 0:
-                    Refund.objects.create(order_product=own[0], amount=float(back),
-                                          reason=f'Refused at the door: deposit less delivery (GHS {fee:,.2f})')
-                    refunded += back
+        # Whatever was paid online (deposits, or the rest paid early; 0 for plain cash):
+        for vendor, own in by_store.items():
+            paid = sum((Decimal(l.prepaid_amount or 0) for l in own), Decimal('0'))
+            if paid <= 0:
+                continue
+            fee = order.calculate_vendor_delivery_fee(vendor).total if vendor else Decimal('0')
+            back = max(Decimal('0'), _money(paid - Decimal(fee or 0)))
+            if back > 0:
+                Refund.objects.create(order_product=own[0], amount=float(back),
+                                      reason=f'Refused at the door: deposit less delivery (GHS {fee:,.2f})')
+                refunded += back
         order.status = status_from_lines(order)
         order.save(update_fields=['status', 'date_updated'])
     return refunded
