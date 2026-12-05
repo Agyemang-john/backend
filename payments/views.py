@@ -489,7 +489,10 @@ class SubscriptionPlanListView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        plans = services.get_active_plans()
+        # Each card shows what the plan really gives: its own features plus the
+        # lower tiers' (payments/entitlements.with_lower_tiers).
+        from .entitlements import with_lower_tiers
+        plans = [with_lower_tiers(p) for p in services.get_active_plans()]
         plans_data = SubscriptionPlanSerializer(plans, many=True).data
 
         # Populate current_subscription when authenticated

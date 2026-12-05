@@ -50,16 +50,100 @@ def free_plan():
 
 
 def plan_for_vendor(vendor):
-    """The plan in force for this store right now (memoised on the instance)."""
+    """
+    The plan in force for this store right now (memoised on the instance), with
+    everything the lower plans include (with_lower_tiers): Enterprise always has
+    what Pro has, Pro what Basic has.
+    """
     if vendor is None:
         return None
     cached = vendor.__dict__.get(_CACHE_ATTR, _MISSING)
     if cached is not _MISSING:
         return cached
     sub = live_subscription(vendor)
-    plan = sub.plan if sub else free_plan()
+    plan = with_lower_tiers(sub.plan if sub else free_plan())
     vendor.__dict__[_CACHE_ATTR] = plan
     return plan
+
+
+# ── Higher plans include the lower ones ───────────────────────────────────────
+# Each plan's features are switched on one by one in the admin, so a higher plan
+# could miss a feature a cheaper one has (a new feature switched on for Pro but
+# not Enterprise, or a plan created after the defaults ran). The plan a store
+# gets is therefore its own plan plus every feature and the highest allowance
+# of the active plans in lower tiers. Prices, commission and payout timing stay
+# exactly as the plan sets them.
+
+TIER_RANK = {'free': 0, 'basic': 1, 'pro': 2, 'enterprise': 3}
+_INHERIT_CACHE = 'plans:lower_tiers:v1'
+_NOT_FEATURES = {'is_active', 'is_recommended'}
+# More is better for these; on/off features (BooleanField) are found by type.
+ALLOWANCE_FIELDS = (
+    'max_products', 'max_images_per_product', 'max_images_per_variant', 'max_categories', 'max_team_members',
+    'listing_assistant_monthly_limit', 'broadcasts_monthly_limit', 'broadcast_sms_monthly_limit',
+)
+
+
+def feature_fields():
+    from django.db import models
+    return [f.name for f in SubscriptionPlan._meta.concrete_fields
+            if isinstance(f, models.BooleanField) and f.name not in _NOT_FEATURES]
+
+
+def _best_by_tier():
+    """{tier: {field: best value among active plans of that tier or below}} (cached briefly)."""
+    from django.core.cache import cache
+    found = cache.get(_INHERIT_CACHE)
+    if found is not None:
+        return found
+    flags, rows = feature_fields(), {}
+    for p in SubscriptionPlan.objects.filter(is_active=True).only('tier', *flags, *ALLOWANCE_FIELDS):
+        rank = TIER_RANK.get(p.tier)
+        if rank is None:
+            continue
+        best = rows.setdefault(rank, {})
+        for f in flags:
+            best[f] = best.get(f, False) or bool(getattr(p, f))
+        for f in ALLOWANCE_FIELDS:
+            best[f] = max(best.get(f, 0), getattr(p, f) or 0)
+    found, running = {}, {}
+    for rank in sorted(rows):
+        for f, v in rows[rank].items():
+            running[f] = (running.get(f, False) or v) if f in flags else max(running.get(f, 0), v)
+        tier = next(t for t, r in TIER_RANK.items() if r == rank)
+        found[tier] = dict(running)
+    cache.set(_INHERIT_CACHE, found, 300)
+    return found
+
+
+def forget_plan_tiers():
+    """Called when a plan is saved, so changes apply straight away."""
+    from django.core.cache import cache
+    cache.delete(_INHERIT_CACHE)
+
+
+def with_lower_tiers(plan):
+    """A copy of `plan` (never saved) that also has what the lower tiers include."""
+    if plan is None or TIER_RANK.get(plan.tier) is None:
+        return plan
+    lower = [t for t, r in TIER_RANK.items() if r < TIER_RANK[plan.tier]]
+    best = _best_by_tier()
+    below = next((best[t] for t in reversed(lower) if t in best), None)
+    if not below:
+        return plan
+    import copy
+    merged = copy.copy(plan)
+    for f, v in below.items():
+        if f in ALLOWANCE_FIELDS:
+            setattr(merged, f, max(getattr(plan, f) or 0, v))
+        elif v:
+            setattr(merged, f, True)
+    merged.save = _refuse_save
+    return merged
+
+
+def _refuse_save(*args, **kwargs):
+    raise RuntimeError("This is a store's effective plan (with lower tiers merged in); edit the plan itself.")
 
 
 def forget_plan(vendor):
