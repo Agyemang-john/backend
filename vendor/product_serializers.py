@@ -116,6 +116,12 @@ class ProductDeliveryOptionSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         return ProductDeliveryOption.objects.create(**validated_data)
 
+class OptionalBoolean(serializers.BooleanField):
+    """A tick box a form may leave out: missing means "not sent" (keep / default),
+    not False. DRF's BooleanField reads a missing multipart field as False."""
+    default_empty_html = serializers.empty
+
+
 class ProductSerializer(serializers.ModelSerializer):
     sub_category = serializers.PrimaryKeyRelatedField(queryset=Sub_Category.objects.all(), allow_null=True)
     brand = serializers.PrimaryKeyRelatedField(queryset=Brand.objects.all(), allow_null=True)
@@ -125,6 +131,9 @@ class ProductSerializer(serializers.ModelSerializer):
     variants = VariantsSerializer(many=True, required=False)   
     image = serializers.ImageField(required=False, allow_null=True)
     video = serializers.FileField(required=False, allow_null=True)
+    # Ways to pay (order/payment_split.py). Left out of a form = unchanged / model default.
+    accepts_full = OptionalBoolean(required=False)
+    accepts_cod = OptionalBoolean(required=False)
 
     class Meta:
         model = Product
