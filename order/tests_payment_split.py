@@ -31,7 +31,7 @@ class PaymentSplitTests(FlashSaleTestCase):
         # Kettle (100, pay on delivery) + sofa (200, 50% deposit).
         self.sofa = Product.objects.create(
             title='Sofa', sub_category=self.sub, vendor=self.vendor, status='published', price=Decimal('200.00'),
-            total_quantity=5, brand=self.brand, payment_option='deposit', deposit_percent=50)
+            total_quantity=5, brand=self.brand, accepts_full=True, accepts_cod=False, deposit_percent=50)
         from product.models import ProductDeliveryOption
         ProductDeliveryOption.objects.create(product=self.sofa, delivery_option=self.courier, default=True)
         self.cart = Cart.objects.create(user=self.customer)
@@ -56,10 +56,24 @@ class PaymentSplitTests(FlashSaleTestCase):
         self.assertEqual(split.upfront, Decimal('200.00'))            # the whole sofa
 
     def test_not_offered_when_every_item_must_be_paid_in_full(self):
-        Product.objects.filter(pk__in=[self.product.pk, self.sofa.pk]).update(payment_option='full')
+        Product.objects.filter(pk__in=[self.product.pk, self.sofa.pk]).update(accepts_cod=False, deposit_percent=0)
         split = split_cart(self.cart, user=self.customer)
         self.assertFalse(split.available)
         self.assertIn('paid online', split.reason)
+        self.assertTrue(split.online)
+
+    def test_cash_only_item_turns_off_paying_everything_online(self):
+        Product.objects.filter(pk=self.product.pk).update(accepts_full=False, accepts_cod=True)
+        with deposits():
+            split = split_cart(self.cart, user=self.customer)
+        self.assertFalse(split.online)
+        self.assertIn('Flash Kettle', split.online_reason)
+        self.assertTrue(split.available)                               # pay on delivery still works
+
+    def test_shopper_gets_the_smallest_upfront_the_seller_allows(self):
+        Product.objects.filter(pk=self.sofa.pk).update(accepts_cod=True)   # cash or 50%: cash wins
+        with deposits():
+            self.assertEqual(split_cart(self.cart, user=self.customer).upfront, Decimal('0'))
 
     def test_summary_tells_checkout_what_is_due_now(self):
         with deposits():
@@ -149,16 +163,17 @@ class PaymentSplitTests(FlashSaleTestCase):
 
     # ── The seller's choice ──
 
-    def test_seller_without_a_plan_cannot_ask_for_a_deposit(self):
+    def test_seller_choices_are_checked(self):
         from vendor.product_serializers import ProductSerializer
         request = mock.Mock(user=mock.Mock(current_vendor=self.vendor), data={})
-        serializer = ProductSerializer(self.product, data={'payment_option': 'deposit', 'deposit_percent': 50},
-                                       partial=True, context={'request': request})
-        with deposits(False):
-            self.assertFalse(serializer.is_valid())
-        self.assertIn('payment_option', serializer.errors)
-        with deposits(True):
-            serializer = ProductSerializer(self.product, data={'payment_option': 'deposit', 'deposit_percent': 40},
-                                           partial=True, context={'request': request})
-            self.assertFalse(serializer.is_valid())
-        self.assertIn('deposit_percent', serializer.errors)
+
+        def check(data, allowed=True):
+            serializer = ProductSerializer(self.product, data=data, partial=True, context={'request': request})
+            with deposits(allowed):
+                serializer.is_valid()
+            return serializer.errors
+
+        self.assertIn('deposit_percent', check({'deposit_percent': 50}, allowed=False))   # paid plans only
+        self.assertIn('deposit_percent', check({'deposit_percent': 40}))                   # 30 / 50 / 70
+        self.assertIn('accepts_full', check({'accepts_full': False, 'accepts_cod': False, 'deposit_percent': 0}))
+        self.assertEqual(check({'accepts_full': True, 'accepts_cod': True, 'deposit_percent': 70}), {})

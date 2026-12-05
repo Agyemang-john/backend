@@ -1,18 +1,17 @@
 """
-How a cart may be paid, decided per product by its seller (Product.payment_option):
+How a cart may be paid. Per product the seller ticks one or more ways
+(Product.accepts_full / accepts_cod / deposit_percent) and the shopper picks at checkout:
 
-  full     the shopper pays this item online             (upfront 100%)
-  cod      pay on delivery is allowed                    (upfront 0%)
-  deposit  30 / 50 / 70% online, the rest on delivery    (paid plans only:
-           SubscriptionPlan.can_take_deposits; without it the item is 'full')
-
-At checkout the shopper can always pay everything online. "Pay on delivery"
-means: pay each item's upfront share now (Paystack), and the rest — the other
-item shares plus delivery — in cash to the rider. When nothing is due upfront
-it is a plain cash-on-delivery order; otherwise a `part_payment` order with
-Order.amount_paid / balance_due and OrderProduct.prepaid_amount per line.
-It isn't offered when every item must be paid in full, or when Negromart has
-withdrawn pay on delivery from the shopper (risk.services.cod_allowed).
+  Pay in full now    card / MoMo for everything. Offered when every item allows it.
+  Pay on delivery    each item at the smallest upfront share its seller allows —
+                     nothing (pay on delivery), its deposit (30/50/70%, paid plans
+                     only: SubscriptionPlan.can_take_deposits) or all of it (pay in
+                     full only). Nothing upfront → a plain cash-on-delivery order;
+                     otherwise a `part_payment` order (Order.amount_paid / balance_due,
+                     OrderProduct.prepaid_amount): that share online now, the rest
+                     in cash to the rider. Not offered when every item must be paid
+                     in full, or when Negromart withdrew pay on delivery from the
+                     shopper (risk.services.cod_allowed).
 
 Refunds use refund_for(line): what the shopper actually paid online for it.
 """
@@ -27,17 +26,29 @@ def _money(value):
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def upfront_percent(product, deposits_allowed=None):
-    """Share of this product's price paid online when the shopper picks pay on delivery (0–100)."""
+def allowed_ways(product, deposits_allowed=None):
+    """{'full', 'cod', 'deposit'} this product may be paid by, as its seller set it (never empty)."""
     from product.models import Product
-    option = getattr(product, 'payment_option', Product.PAY_FULL) or Product.PAY_FULL
-    if option == Product.PAY_ON_DELIVERY:
-        return 0
-    if option == Product.PAY_DEPOSIT and product.deposit_percent in Product.DEPOSIT_PERCENTS:
+    ways = set()
+    if getattr(product, 'accepts_full', True):
+        ways.add('full')
+    if getattr(product, 'accepts_cod', False):
+        ways.add('cod')
+    if getattr(product, 'deposit_percent', 0) in Product.DEPOSIT_PERCENTS:
         if deposits_allowed is None:
             deposits_allowed = store_takes_deposits(product.vendor)
-        # The plan lapsed: the safe choice for the seller is full payment.
-        return product.deposit_percent if deposits_allowed else 100
+        if deposits_allowed:          # the plan lapsed: part payment is no longer offered
+            ways.add('deposit')
+    return ways or {'full'}           # nothing left: the safe choice for the seller
+
+
+def upfront_percent(product, deposits_allowed=None):
+    """Share paid online when the shopper picks pay on delivery: the smallest the seller allows."""
+    ways = allowed_ways(product, deposits_allowed)
+    if 'cod' in ways:
+        return 0
+    if 'deposit' in ways:
+        return product.deposit_percent
     return 100
 
 
@@ -50,12 +61,9 @@ def store_takes_deposits(vendor):
 
 def payment_label(product):
     """What the product page says about paying for it."""
-    pct = upfront_percent(product)
-    if pct == 0:
-        return {'option': 'cod', 'percent': 0}
-    if pct == 100:
-        return {'option': 'full', 'percent': 100}
-    return {'option': 'deposit', 'percent': pct}
+    ways = allowed_ways(product)
+    return {'full': 'full' in ways, 'cod': 'cod' in ways,
+            'deposit': product.deposit_percent if 'deposit' in ways else 0}
 
 
 @dataclass
@@ -66,6 +74,8 @@ class Split:
     available: bool                   # is pay on delivery offered at all
     reason: str = ''                  # why not, for the shopper
     lines: dict = field(default_factory=dict)   # cart item pk → upfront share (Decimal)
+    online: bool = True               # can everything be paid online now
+    online_reason: str = ''           # why not (an item its seller sells for cash on delivery only)
 
     @property
     def is_part_payment(self):
@@ -80,6 +90,9 @@ class Split:
             'total': str(self.total),
         }
 
+    def online_dict(self):
+        return {'available': self.online, 'reason': self.online_reason}
+
 
 def split_cart(cart, quote=None, user=None):
     """The pay-on-delivery split of `cart` as it stands."""
@@ -87,12 +100,17 @@ def split_cart(cart, quote=None, user=None):
     total = _money(cart.calculate_grand_total(quote=quote))
     items = list(cart.cart_items.select_related('product__vendor', 'variant'))
     lines, upfront, all_full = {}, Decimal('0'), bool(items)
+    online, online_reason = True, ''
     deposit_cache = {}
     for item in items:
         vendor = item.product.vendor
         if vendor is not None and vendor.pk not in deposit_cache:
             deposit_cache[vendor.pk] = store_takes_deposits(vendor)
-        pct = upfront_percent(item.product, deposit_cache.get(vendor.pk if vendor else None, False))
+        takes_deposits = deposit_cache.get(vendor.pk if vendor else None, False)
+        if 'full' not in allowed_ways(item.product, takes_deposits) and online:
+            online = False
+            online_reason = f"The seller of '{item.product.title}' only takes payment on delivery."
+        pct = upfront_percent(item.product, takes_deposits)
         paid = Decimal(item.amount) - Decimal(quote.share(item.pk))
         share = _money(paid * pct / 100)
         lines[item.pk] = share
@@ -111,7 +129,8 @@ def split_cart(cart, quote=None, user=None):
     available = not reason and total > 0
     return Split(total=total, upfront=upfront if available else total,
                  balance=(total - upfront) if available else Decimal('0'),
-                 available=available, reason=reason, lines=lines)
+                 available=available, reason=reason, lines=lines,
+                 online=online, online_reason=online_reason)
 
 
 def refund_for(line):

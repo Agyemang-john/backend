@@ -649,7 +649,9 @@ class CartSummaryAPIView(APIView):
         # whether it is offered, and what is paid now vs. to the rider (cedis).
         if cart.cart_items.exists():
             from .payment_split import split_cart
-            summary["pay_on_delivery"] = split_cart(cart, quote=quote, user=user).as_dict()
+            split = split_cart(cart, quote=quote, user=user)
+            summary["pay_on_delivery"] = split.as_dict()
+            summary["pay_online"] = split.online_dict()
         return Response(summary, status=status.HTTP_200_OK)
 
 

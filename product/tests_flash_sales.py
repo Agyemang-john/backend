@@ -66,7 +66,7 @@ class FlashSaleTestCase(TestCase):
         self.product = Product.objects.create(
             title='Flash Kettle', sub_category=self.sub, vendor=self.vendor, status='published',
             price=Decimal('100.00'), total_quantity=50, brand=self.brand,
-            payment_option='cod',   # pay on delivery allowed (order/payment_split.py)
+            accepts_cod=True,   # pay on delivery allowed too (order/payment_split.py)
         )
         self.red = Variants.objects.create(product=self.product, title='Red', price=Decimal('120.00'), quantity=20)
         self.blue = Variants.objects.create(product=self.product, title='Blue', price=Decimal('130.00'), quantity=20)
